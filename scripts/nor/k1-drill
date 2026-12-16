@@ -3,8 +3,10 @@ set -euo pipefail
 umask 077
 
 scripts=$(dirname "$(realpath "$0")")
+pg_bin=${K1_PG_BINDIR:-$(pg_config --bindir)}
 scratch=$(mktemp -d "${TMPDIR:?Set TMPDIR to disk-backed scratch}/nor-k1.XXXXXXXX")
 app_pid=
+export K1_PGPORT=19431
 
 stop() {
     if [[ -n $app_pid ]]; then
@@ -23,8 +25,11 @@ stop() {
 cleanup() {
     local status=$?
     stop
+    if [[ -f "$scratch/postgres/postmaster.pid" ]]; then
+        "$pg_bin/pg_ctl" -D "$scratch/postgres" -m fast -w stop
+    fi
     if (( status != 0 )); then
-        tail -n 50 "$scratch/startup.log" >&2 || true
+        if [[ -f "$scratch/startup.log" ]]; then tail -n 50 "$scratch/startup.log" >&2; fi
     fi
     rm -rf -- "$scratch"
 }
@@ -51,9 +56,21 @@ smoke() {
     python3 "$scripts/k1-smoke.py" "$1" "$url" "$scratch/password" "$scratch/evidence.json"
 }
 
-"$scripts/k1-prepare" "$scratch/source"
+openssl rand -hex 32 > "$scratch/postgres-password"
+"$pg_bin/initdb" -D "$scratch/postgres" --encoding=UTF8 --no-locale \
+    --username=nor_k1 --pwfile="$scratch/postgres-password" \
+    --auth-local=scram-sha-256 --auth-host=scram-sha-256 >/dev/null
+"$pg_bin/pg_ctl" -D "$scratch/postgres" -l "$scratch/postgres.log" \
+    -o "-h 127.0.0.1 -p $K1_PGPORT -k $scratch" -w start
+for name in source restore; do
+    "$scripts/k1-prepare" "$scratch/$name"
+    printf 'nor_k1_%s\n' "$name" > "$scratch/$name/state/postgres-db"
+    cp "$scratch/postgres-password" "$scratch/$name/state/"
+    PGPASSWORD=$(cat "$scratch/postgres-password") \
+        createdb -w -h 127.0.0.1 -p "$K1_PGPORT" -U nor_k1 "nor_k1_$name"
+done
 openssl rand -hex 24 > "$scratch/password"
-start "$scratch/source" 19429
+start "$scratch/source" 19432
 smoke enroll
 curl -fsS "$url/accounts/login/" > "$scratch/login.html"
 asset=$(python3 -c 'import re, sys; print(re.search(r"""src="(/static/vue3/assets/[^"]+\.js)""", sys.stdin.read())[1])' < "$scratch/login.html")
@@ -61,12 +78,14 @@ curl -fsS "$url$asset" -o /dev/null
 smoke seed
 stop
 
-tar -czf "$scratch/backup.tar.gz" -C "$scratch/source/state" db.sqlite3 media secret-key
-start "$scratch/source" 19429
+"$scripts/k1-db" "$scratch/source" dump > "$scratch/source/state/database.dump"
+tar -czf "$scratch/backup.tar.gz" -C "$scratch/source/state" database.dump media secret-key
+rm "$scratch/source/state/database.dump"
+start "$scratch/source" 19432
 smoke verify
 stop
 
-"$scripts/k1-prepare" "$scratch/restore"
 tar -xzf "$scratch/backup.tar.gz" -C "$scratch/restore/state"
-start "$scratch/restore" 19430
+"$scripts/k1-db" "$scratch/restore" restore < "$scratch/restore/state/database.dump"
+start "$scratch/restore" 19433
 smoke verify

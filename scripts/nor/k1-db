@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    echo "Usage: k1-db INSTANCE_DIRECTORY dump|restore" >&2
+    exit 2
+fi
+
+state=$1/state
+database=$(cat "$state/postgres-db")
+[[ $database =~ ^nor_k1([_][a-z0-9]+)?$ ]]
+export PGPASSWORD
+PGPASSWORD=$(cat "$state/postgres-password")
+test -n "$PGPASSWORD"
+connection=(--no-password --host=127.0.0.1 --port="${K1_PGPORT:-5432}" --username=nor_k1 --dbname="$database")
+
+case $2 in
+    dump) exec pg_dump "${connection[@]}" --format=custom ;;
+    restore) exec pg_restore "${connection[@]}" --single-transaction --exit-on-error --no-owner --no-privileges ;;
+    *) exit 2 ;;
+esac

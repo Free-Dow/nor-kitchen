@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 || ! $2 =~ ^[0-9]{4,5}$ ]] || (( 10#$2 < 1024 || 10#$2 > 65535 )); then
-    echo "Usage: k1-start INSTANCE_DIRECTORY LOOPBACK_PORT" >&2
+if [[ $# -lt 2 || ! $2 =~ ^[0-9]{4,5}$ ]] || (( 10#$2 < 1024 || 10#$2 > 65535 )); then
+    echo "Usage: k1-start INSTANCE_DIRECTORY LOOPBACK_PORT [MANAGE_COMMAND [ARGS...]]" >&2
     exit 2
 fi
 
 instance=$(realpath "$1")
 root="$instance/rootfs"
 port=$((10#$2))
+shift 2
 test -r "$instance/state/secret-key"
+if [[ ${1:-} == sqlite-dump ]]; then
+    test "$#" = 1
+    test -f "$instance/state/db.sqlite3"
+    database=/state/db.sqlite3
+    engine=django.db.backends.sqlite3
+    shift
+    set -- shell -v 0 -c 'from django_scopes import scopes_disabled
+from django.core.management import call_command
+with scopes_disabled():
+    call_command("dumpdata", use_base_manager=True, output="/state/cutover.json")'
+else
+    database=$(cat "$instance/state/postgres-db")
+    [[ $database =~ ^nor_k1([_][a-z0-9]+)?$ ]]
+    test -s "$instance/state/postgres-password"
+    engine=django.db.backends.postgresql
+fi
 test -x "$root/opt/recipes/boot.sh"
 exec 9>"$instance/.lock"
 flock -n 9
@@ -20,6 +37,10 @@ exec unshare --map-root-user --mount --pid --fork --kill-child bash -euc '
     root=$1
     state=$2
     port=$3
+    database=$4
+    engine=$5
+    pg_port=$6
+    shift 6
 
     mount --make-rprivate /
     mount --bind "$state" "$root/state"
@@ -39,8 +60,20 @@ exec unshare --map-root-user --mount --pid --fork --kill-child bash -euc '
 
     exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin DOCKER=true \
         TANDOOR_PORT="$port" SECRET_KEY_FILE=/state/secret-key \
-        POSTGRES_DB=/state/db.sqlite3 MEDIA_ROOT=/state/media \
+        DB_ENGINE="$engine" POSTGRES_DB="$database" POSTGRES_HOST=127.0.0.1 \
+        POSTGRES_USER=nor_k1 POSTGRES_PORT="$pg_port" \
+        POSTGRES_PASSWORD_FILE=/state/postgres-password MEDIA_ROOT=/state/media \
         ALLOWED_HOSTS=127.0.0.1,localhost TZ=Europe/Oslo \
         GUNICORN_WORKERS=1 GUNICORN_THREADS=1 LITELLM_LOCAL_MODEL_COST_MAP=True \
-        chroot "$root" /sbin/tini -- /bin/sh -c "cd /opt/recipes && exec ./boot.sh"
-' _ "$root" "$instance/state" "$port"
+        chroot "$root" /sbin/tini -- /bin/sh -ec "
+            cd /opt/recipes
+            if [ \"\$#\" -gt 0 ]; then
+                export SECRET_KEY=\$(cat /state/secret-key)
+                if [ \"\$DB_ENGINE\" = django.db.backends.postgresql ]; then
+                    export POSTGRES_PASSWORD=\$(cat /state/postgres-password)
+                fi
+                exec venv/bin/python manage.py \"\$@\"
+            fi
+            exec ./boot.sh
+        " _ "$@"
+' _ "$root" "$instance/state" "$port" "$database" "$engine" "${K1_PGPORT:-5432}" "$@"

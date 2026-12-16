@@ -1,6 +1,7 @@
 [Unit]
 Description=NOR Kitchen K1 private Tandoor baseline
-After=network.target
+After=network.target postgresql.service
+Requires=postgresql.service
 
 [Service]
 User=agent
