@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+scripts=$(dirname "$(realpath "$0")")
+scratch=$(mktemp -d "${TMPDIR:?Set TMPDIR to disk-backed scratch}/nor-k1.XXXXXXXX")
+app_pid=
+
+stop() {
+    if [[ -n $app_pid ]]; then
+        # unshare starts a separate PID namespace, with tini as its first child.
+        child=$(pgrep -P "$app_pid" -x tini || true)
+        if [[ -n $child ]]; then
+            kill -TERM "$child" 2>/dev/null || true
+        else
+            kill -KILL "$app_pid" 2>/dev/null || true
+        fi
+        wait "$app_pid" || true
+        app_pid=
+    fi
+}
+
+cleanup() {
+    local status=$?
+    stop
+    if (( status != 0 )); then
+        tail -n 50 "$scratch/startup.log" >&2 || true
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+start() {
+    local instance=$1 port=$2
+    "$scripts/k1-start" "$instance" "$port" >"$scratch/startup.log" 2>&1 &
+    app_pid=$!
+    url="http://127.0.0.1:$port"
+    for ((attempt = 0; attempt < 120; attempt++)); do
+        kill -0 "$app_pid" 2>/dev/null || return 1
+        if curl -fsSL --max-time 2 "$url/accounts/login/" -o /dev/null 2>/dev/null; then
+            return
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+smoke() {
+    python3 "$scripts/k1-smoke.py" "$1" "$url" "$scratch/password" "$scratch/evidence.json"
+}
+
+"$scripts/k1-prepare" "$scratch/source"
+openssl rand -hex 24 > "$scratch/password"
+start "$scratch/source" 19429
+smoke enroll
+curl -fsS "$url/accounts/login/" > "$scratch/login.html"
+asset=$(python3 -c 'import re, sys; print(re.search(r"""src="(/static/vue3/assets/[^"]+\.js)""", sys.stdin.read())[1])' < "$scratch/login.html")
+curl -fsS "$url$asset" -o /dev/null
+smoke seed
+stop
+
+tar -czf "$scratch/backup.tar.gz" -C "$scratch/source/state" db.sqlite3 media secret-key
+start "$scratch/source" 19429
+smoke verify
+stop
+
+"$scripts/k1-prepare" "$scratch/restore"
+tar -xzf "$scratch/backup.tar.gz" -C "$scratch/restore/state"
+start "$scratch/restore" 19430
+smoke verify
