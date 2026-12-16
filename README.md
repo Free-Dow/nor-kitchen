@@ -1,3 +1,5 @@
+> **NOR Kitchen:** Thomas's private kitchen app, built on Tandoor Recipes 2.7.9. Agents start with [AGENTS.md](AGENTS.md) and [docs/nor/NOR-KITCHEN-PLAN.md](docs/nor/NOR-KITCHEN-PLAN.md). The upstream Tandoor README follows.
+
 <h1 align="center">
   <br>
   <a href="https://tandoor.dev"><img src="https://github.com/vabene1111/recipes/raw/develop/docs/logo_color.svg" height="256px" width="256px"></a>
