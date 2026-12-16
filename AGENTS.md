@@ -10,9 +10,10 @@ Read [docs/nor/NOR-KITCHEN-PLAN.md](docs/nor/NOR-KITCHEN-PLAN.md) before your fi
 and its first sprint (K1, K2, K3) is the current focus.
 
 The old NOR hub lives in `Free-Dow/nor-hub` and is frozen. Do not extend it. NOR Kitchen may reuse CT 3040
-(`hub`), 3041 (`kitchen`), 3042 (`training`) and 3043 (`planner`). Keep each legacy service
-running until its NOR Kitchen replacement is verified, then retire it and record the retirement
-in the issue. Ask Thomas in an issue before deleting any existing data on 3020.
+(`hub`), 3041 (`kitchen`), 3042 (`training`) and 3043 (`planner`). Hub, training and planner are
+already free. Keep the legacy kitchen service on CT 3041 running until its NOR Kitchen replacement is
+verified, then retire it and record the retirement in the issue. Ask Thomas for approval in an issue
+before deleting any existing data on 3020.
 
 ## Branches
 
