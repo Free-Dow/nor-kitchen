@@ -54,7 +54,7 @@ frappe-client==0.1.0.dev0
 regex==2026.9.3
 
 # Development
-pytest== 9.0.3
+pytest== 9.2.0
 pytest-django==4.11.1
 pytest-cov===6.2.1
 pytest-factoryboy==2.8.1
