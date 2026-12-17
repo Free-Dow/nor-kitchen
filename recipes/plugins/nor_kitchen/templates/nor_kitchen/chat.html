@@ -32,6 +32,7 @@
   .history { list-style: none; padding: 0; margin: 0 0 1rem; }
   .history li { margin: .35rem 0; padding: .45rem .7rem; border-radius: .6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .history li.user { background: #1b5e2022; margin-left: 12%; }
+  .history li.shef { background: #1976d218; margin-right: 8%; }
   .composer { position: fixed; left: 0; right: 0; bottom: 0; background: Canvas; border-top: 1px solid var(--border); padding: .6rem .9rem calc(.6rem + env(safe-area-inset-bottom)); z-index: 2; }
   .composer-inner { max-width: 42rem; margin: 0 auto; display: grid; gap: .5rem; }
   textarea, select { width: 100%; font: inherit; padding: .55rem; border: 1px solid var(--border); border-radius: .5rem; background: Field; color: FieldText; }
@@ -73,6 +74,7 @@
     <p class="meta" id="p-revision"></p>
     <div class="row">
       <button type="button" id="save" disabled>Lagre oppskrift</button>
+      <button type="button" id="archive" class="secondary" disabled hidden>Arkiver</button>
     </div>
     <p id="save-hint" class="meta" hidden>Svar på spørsmålene før du lagrer.</p>
   </section>
@@ -81,14 +83,34 @@
   <div class="composer-inner">
     <select id="provider" aria-label="Modell" hidden></select>
     <textarea id="message" name="message" rows="2" maxlength="8000" placeholder="Beskriv oppskriften eller be om en endring" aria-label="Melding"></textarea>
-    <div class="row"><button type="submit" id="send">Send</button></div>
+    <p id="abandon-hint" class="meta" hidden>Shef kan allerede ha fått meldingen. Vent litt til, eller gi opp denne meldingen og send en ny.</p>
+    <div class="row">
+      <button type="button" id="abandon" class="secondary" hidden>Gi opp meldingen</button>
+      <button type="submit" id="send">Send</button>
+    </div>
   </div>
 </form>
 <script>
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var state = { id: null, revision: null, preview: null, questions: [], savedId: null, busy: false, pendingMessage: null };
+  var POLL_MS = window.NOR_POLL_MS || 2000;
+  var timer = null, gen = 0, failures = 0;
+  function fresh() {
+    return { id: null, revision: null, preview: null, questions: [], savedId: null, busy: false, pendingMessage: null,
+             provider: null, pending: false, requestId: null, chatReplyId: null, saveBlocked: false, recipeUrl: null,
+             seen: {}, op: null, error: null };
+  }
+  var state = fresh();
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+    var h = Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
+  }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function isShef() { return state.provider === 'shef'; }
 
   function cookie(name) {
     var m = document.cookie.match('(?:^|; )' + name + '=([^;]*)');
@@ -139,8 +161,27 @@
     saved_recipe_missing: 'Oppskriften som ble lagret er slettet. Utkastet er beholdt, men kan ikke lagres på nytt herfra. Start et nytt utkast.',
     request_too_large: 'Meldingen er for lang. Kort den ned og prøv igjen.',
     invalid_turn: 'Meldingen kunne ikke sendes. Sjekk at den ikke er tom og prøv igjen.',
-    space_access_required: 'Du har ikke tilgang til å lage oppskrifter i det aktive området.'
+    space_access_required: 'Du har ikke tilgang til å lage oppskrifter i det aktive området.',
+    provider_changed: 'Dette utkastet bruker en annen modell. Start et nytt utkast for å bytte.',
+    provider_forbidden: 'Shef er ikke tilgjengelig for deg i dette området.',
+    turn_pending: 'Shef jobber fortsatt med forrige melding. Vent på svaret.',
+    request_id_conflict: 'Meldingen kolliderte med en tidligere forsendelse. Last siden på nytt.',
+    draft_closed: 'Utkastet er lukket for flere endringer.',
+    invalid_save: 'Kunne ikke lagre. Last siden på nytt og prøv igjen.',
+    turn_not_abandonable: 'Meldingen kan ikke gis opp ennå.',
+    delivery_uncertain: 'Usikkert om Shef har fått meldingen. Vi sjekker videre. Ikke send den på nytt; utkastet er beholdt.',
+    reply_timeout: 'Shef har ikke svart ennå. Vi sjekker videre; utkastet er beholdt.',
+    paperclip_unavailable: 'Mistet kontakten med Shef. Vi prøver igjen automatisk.',
+    reply_failed: 'Shef kunne ikke svare på denne meldingen. Utkastet er beholdt; send en ny melding.',
+    invalid_reply: 'Shef sendte et svar jeg ikke kunne bruke. Utkastet er beholdt; send en ny melding.',
+    chat_abandoned: 'Du ga opp den forrige meldingen. Send en ny melding når du vil fortsette.',
+    save_failed: 'Shef lagret ikke oppskriften (ingenting ble skrevet). Send en ny melding for å lage en ny versjon, og lagre på nytt.',
+    save_uncertain: 'Usikkert om oppskriften ble lagret. Sjekk i Tandoor før du gjør noe mer; lagring er stoppet for dette utkastet.',
+    invalid_receipt: 'Shef sendte en ugyldig kvittering. Sjekk i Tandoor; lagring er stoppet for dette utkastet.',
+    save_unresolved: 'En tidligere lagring er uavklart. Sjekk i Tandoor; lagring er stoppet for dette utkastet.'
   };
+  var NO_SAVE = { save_uncertain: 1, invalid_receipt: 1, save_unresolved: 1 };
+  var UNCERTAIN = { delivery_uncertain: 1, reply_timeout: 1, paperclip_unavailable: 1 };
 
   // Resolves to {status, body}; body is null when the server did not answer with JSON
   // (for example the login page after the session ended).
@@ -176,16 +217,27 @@
 
   function setBusy(b) {
     state.busy = b;
-    $('send').disabled = b;
-    $('new-draft').disabled = b;   // New must not race a pending turn, save or restore
-    $('save').disabled = b || !canSave();
-    $('send').textContent = b ? 'Venter …' : 'Send';
+    refreshButtons();
+  }
+
+  function refreshButtons() {
+    var held = state.busy || state.pending;
+    $('send').disabled = held || (isShef() && !!state.recipeUrl);
+    $('new-draft').disabled = state.busy;   // New must not race a request in flight; polling is cancelled by it
+    $('save').disabled = held || !canSave();
+    $('archive').disabled = held || !canSave();
+    $('archive').hidden = !isShef() || state.savedId !== null;
+    $('send').textContent = held ? 'Venter …' : 'Send';
+    $('provider').disabled = !!state.id && isShef();
+    $('abandon').hidden = $('abandon-hint').hidden = !(isShef() && state.pending && state.canAbandon);
+    $('abandon').disabled = state.busy;
   }
 
   function canSave() {
-    return !!state.preview && state.savedId === null && state.questions.length === 0;
+    if (!state.preview || state.savedId !== null || state.questions.length !== 0) return false;
+    if (isShef()) return !!state.chatReplyId && !state.saveBlocked && !state.recipeUrl;
+    return true;
   }
-
   function render() {
     var p = state.preview;
     $('preview').hidden = !p;
@@ -223,7 +275,7 @@
     $('p-revision').textContent = 'Utkast, versjon ' + state.revision;
     $('save-hint').hidden = !(state.questions.length && state.savedId === null);
     $('save').hidden = state.savedId !== null;
-    $('save').disabled = state.busy || !canSave();
+    refreshButtons();
     if (state.savedId !== null) showSaved();
   }
 
@@ -233,7 +285,8 @@
     box.textContent = '';
     box.appendChild(el('span', 'Oppskriften er lagret. '));
     var a = el('a', 'Åpne oppskriften');
-    a.href = '/recipe/' + encodeURIComponent(state.savedId);
+    // Shef returns the verified same-origin path; only a plain /recipe/<id> path is ever linked.
+    a.href = isShef() && /^\/recipe\/\d+$/.test(state.recipeUrl || '') ? state.recipeUrl : '/recipe/' + encodeURIComponent(state.savedId);
     a.id = 'open-recipe';
     box.appendChild(a);
     box.hidden = false;
@@ -251,12 +304,177 @@
     render();
   }
 
+  // ---- Shef ---------------------------------------------------------------------------------
+  function stopPolling() { gen++; clearTimeout(timer); timer = null; failures = 0; }
+
+  function schedulePoll(delay) {
+    clearTimeout(timer);
+    var g = gen;
+    timer = setTimeout(function () { pollOnce(g); }, delay);
+  }
+
+  function backoff() { return Math.min(15000, POLL_MS * Math.pow(2, Math.min(failures, 4))); }
+
+  function pollOnce(g) {
+    if (g !== gen || !state.id || !isShef()) return;
+    call('GET', '/nor/drafts/' + state.id + '/').then(function (res) {
+      if (g !== gen) return;
+      if (res.status === 200 && res.body) {
+        failures = 0;
+        if (res.body.revision >= state.revision) applyShef(res.body);
+        else schedulePoll(POLL_MS);
+      } else if (res.status >= 500 || res.body === null && res.status !== 401 && res.status !== 403) {
+        failures++; connectionLost(); schedulePoll(backoff());
+      } else {
+        state.pending = false; refreshButtons();
+        failure(res, 'Kunne ikke hente svaret fra Shef.');
+      }
+    }, function () {
+      if (g !== gen) return;
+      failures++; connectionLost(); schedulePoll(backoff());
+    });
+  }
+
+  function connectionLost() {
+    status('info', 'Mistet forbindelsen. Utkastet er beholdt; jeg prøver igjen automatisk.', []);
+  }
+
+  // Applies a Shef snapshot: the draft, new replies in order, then the pending / error / saved status.
+  function applyShef(body) {
+    state.provider = 'shef';
+    state.id = body.id; state.revision = body.revision; state.preview = body.preview;
+    state.questions = body.questions || []; state.savedId = body.saved_recipe_id;
+    state.recipeUrl = body.recipe_url || null;
+    state.requestId = body.request_id; state.canAbandon = !!body.can_abandon;
+    state.error = body.error || null;
+    if (body.reply_id && !state.seen[body.reply_id]) {
+      state.seen[body.reply_id] = true;
+      if (body.reply) addHistory('shef', body.reply);
+    }
+    if (body.operation === 'save') state.chatReplyId = body.reviewed_reply_id || null;
+    else state.chatReplyId = body.reply_id && !body.error ? body.reply_id : null;
+    if (NO_SAVE[body.error]) state.saveBlocked = true;
+    state.pending = body.reply_id === null && body.error !== 'chat_abandoned';
+    history.replaceState(null, '', '#draft=' + body.id);
+    render();
+
+    if (state.pending) {
+      if (UNCERTAIN[body.error]) status('info', MESSAGES[body.error], []);
+      else status('info', body.operation === 'save' ? 'Shef lagrer oppskriften …' : 'Shef jobber med svaret …', []);
+      schedulePoll(UNCERTAIN[body.error] ? Math.max(POLL_MS, 5000) : POLL_MS);
+    } else if (state.recipeUrl && state.savedId !== null) {
+      showSaved();
+    } else if (body.error) {
+      status('error', MESSAGES[body.error] || 'Shef meldte en feil. Utkastet er beholdt.', []);
+    } else if (body.operation === 'chat') {
+      status('info', state.questions.length ? 'Svar på spørsmålene under.' : 'Utkastet er oppdatert. Sjekk det og lagre når det er riktig.', []);
+    } else {
+      status(null);
+    }
+  }
+
+  // Sends one Shef request and keeps its identity: a lost response or a 5xx retries the same body
+  // and the same UUID (the server replays it), never a new one. Resolves with the final response,
+  // or null when the user left the draft meanwhile.
+  function shefRequest(url, payload, g) {
+    var attempt = 0;
+    function go() {
+      return call('POST', url, payload).then(function (res) {
+        if (res.status === 502 || res.status === 504 || (res.status === 503 && res.body === null)) throw new Error('retry');
+        return res;
+      }).catch(function () {
+        attempt++;
+        if (g !== gen) return null;
+        if (attempt >= 6) return { status: 0, body: null, gaveUp: true };
+        status('info', 'Mistet forbindelsen. Prøver igjen …', []);
+        return wait(Math.min(10000, POLL_MS * attempt)).then(function () { return g === gen ? go() : null; });
+      });
+    }
+    return go();
+  }
+
+  function sendShef(msg) {
+    var starting = !state.id || (state.op && state.op.start);
+    // A message whose delivery is uncertain keeps its UUID until the server acknowledges it.
+    if (!state.op || state.op.kind !== 'chat') {
+      state.op = { kind: 'chat', id: uuid(), message: msg, revision: starting ? null : state.revision, start: starting };
+    } else if (state.op.message !== msg) {
+      $('message').value = state.op.message;
+      status('info', 'Den forrige meldingen er ikke bekreftet ennå. Jeg sender den først; skriv den nye etterpå.', []);
+      msg = state.op.message;
+    }
+    var op = state.op, g = gen;
+    if (op.start && !state.id) {
+      state.id = op.id; state.provider = 'shef';   // the start UUID is the draft ID, so a reload can recover it
+      history.replaceState(null, '', '#draft=' + op.id);
+      refreshButtons();
+    }
+    var payload = { provider: 'shef', request_id: op.id, message: op.message };
+    if (!op.start) payload.revision = op.revision;
+    setBusy(true);
+    return shefRequest(op.start ? '/nor/drafts/' : '/nor/drafts/' + state.id + '/', payload, g).then(function (res) {
+      if (g !== gen || res === null) return;
+      if ((res.status === 200 || res.status === 201) && res.body) {
+        state.op = null;
+        addHistory('user', op.message);
+        if ($('message').value.trim() === op.message) $('message').value = '';
+        applyShef(res.body);
+      } else if (res.gaveUp) {
+        status('error', 'Ingen forbindelse. Meldingen er beholdt; trykk Send for å prøve igjen.', []);
+      } else {
+        state.op = null;
+        failure(res, 'Kunne ikke sende meldingen. Meldingen din er beholdt, prøv igjen.');
+        if (state.id && res.status === 409) return load(state.id, true);
+        if (op.start) { state.id = null; state.provider = null; history.replaceState(null, '', location.pathname); refreshButtons(); }
+      }
+    }).then(function () { if (g === gen) setBusy(false); });
+  }
+
+  function saveShef(command) {
+    if (state.busy || !canSave()) return;
+    // Same revision, reply and command until acknowledged, so a retry cannot become a second write.
+    state.op = { kind: 'save', revision: state.revision, reply_id: state.chatReplyId, command: command };
+    var g = gen;
+    status(null);
+    setBusy(true);
+    shefRequest('/nor/drafts/' + state.id + '/save/', { revision: state.op.revision, reply_id: state.op.reply_id, command: command }, g).then(function (res) {
+      if (g !== gen || res === null) return;
+      if ((res.status === 200 || res.status === 201) && res.body && res.body.provider === 'shef') {
+        state.op = null;
+        applyShef(res.body);
+      } else if (res.gaveUp) {
+        status('error', 'Ingen forbindelse. Trykk ' + (command === 'archive' ? 'Arkiver' : 'Lagre') + ' for å prøve igjen; samme forespørsel sendes på nytt.', []);
+      } else {
+        state.op = null;
+        if (res.body && res.body.error === 'save_unresolved') { state.saveBlocked = true; render(); }
+        failure(res, 'Kunne ikke lagre. Utkastet er beholdt, prøv igjen.');
+        if (res.body && res.body.error === 'draft_changed') return load(state.id, true, true);
+      }
+    }).then(function () { if (g === gen) setBusy(false); });
+  }
+
+  function abandon() {
+    if (state.busy || !state.pending || !state.canAbandon) return;
+    var g = gen;
+    setBusy(true);
+    shefRequest('/nor/drafts/' + state.id + '/', { provider: 'shef', action: 'abandon', request_id: state.requestId, revision: state.revision }, g).then(function (res) {
+      if (g !== gen || res === null) return;
+      if (res.status === 200 && res.body) applyShef(res.body);
+      else { failure(res, 'Kunne ikke gi opp meldingen.'); if (res.status === 409) return load(state.id, true); }
+    }).then(function () { if (g === gen) setBusy(false); });
+  }
+
+  // ---- Common ---------------------------------------------------------------------------------
   function send(ev) {
     ev.preventDefault();
-    if (state.busy) return;   // ignore double taps while a turn is running
+    if (state.busy || state.pending) return;   // ignore double taps while a turn is running
     var msg = $('message').value.trim();
     if (!msg) { status('error', 'Skriv en melding først.', []); return; }
-    var providerId = parseInt($('provider').value, 10);
+    var chosen = $('provider').value;
+    var wantsShef = chosen === 'shef' || isShef();
+    if (wantsShef && state.id && !isShef()) { status('error', MESSAGES.provider_changed, []); return; }
+    if (wantsShef) { status(null); return sendShef(msg); }
+    var providerId = parseInt(chosen, 10);
     if (!providerId) { status('error', 'Ingen AI-leverandør er satt opp i dette området. Be en administrator legge til en i Tandoor.', []); return; }
     status(null);
     setBusy(true);
@@ -281,6 +499,7 @@
 
   function save() {
     if (state.busy || !canSave()) return;
+    if (isShef()) return saveShef('save');
     setBusy(true);
     status(null);
     call('POST', '/nor/drafts/' + state.id + '/save/', { revision: state.revision }).then(function (res) {
@@ -297,9 +516,12 @@
   }
 
   function load(id, keepStatus) {
+    var g = gen;
     return call('GET', '/nor/drafts/' + id + '/').then(function (res) {
+      if (g !== gen) return;
       if (res.status === 200 && res.body) {
-        apply(res.body);
+        if (res.body.provider === 'shef') applyShef(res.body); else apply(res.body);
+        if (res.body.provider === 'shef') $('provider').value = 'shef';
       } else if (!keepStatus) {
         failure(res, 'Kunne ikke laste utkastet.');
       }
@@ -307,30 +529,41 @@
   }
 
   function loadProviders() {
-    return call('GET', '/api/ai-provider/').then(function (res) {
-      var list = res.body && (res.body.results || res.body);
-      var sel = $('provider');
+    var shef = call('GET', '/nor/providers/').then(function (r) { return r.status === 200 && r.body && r.body.shef === true; }, function () { return false; });
+    return Promise.all([call('GET', '/api/ai-provider/').catch(function () { return { body: null }; }), shef]).then(function (r) {
+      var res = r[0], list = res.body && (res.body.results || res.body);
+      var sel = $('provider'), keep = sel.value;
       sel.textContent = '';
       (Array.isArray(list) ? list : []).forEach(function (p) {
         var o = el('option', p.name); o.value = p.id; sel.appendChild(o);
       });
+      if (r[1]) { var o = el('option', 'Shef'); o.value = 'shef'; sel.appendChild(o); }
+      if (keep) sel.value = keep;
+      if (isShef()) sel.value = 'shef';
       sel.hidden = sel.options.length < 2;
       if (!sel.options.length) {
         status('info', 'Ingen AI-leverandør er satt opp i dette området. Be en administrator legge til en i Tandoor.', []);
       }
-    }, function () {});
+      refreshButtons();
+    });
   }
 
   $('composer').addEventListener('submit', send);
   $('save').addEventListener('click', save);
+  $('archive').addEventListener('click', function () { saveShef('archive'); });
+  $('abandon').addEventListener('click', abandon);
   $('new-draft').addEventListener('click', function (e) {
     e.preventDefault();
     if (state.busy) return;
-    state = { id: null, revision: null, preview: null, questions: [], savedId: null, busy: false, pendingMessage: null };
+    stopPolling();
+    state = fresh();
     $('history').textContent = ''; $('intro').hidden = false; status(null);
+    $('provider').disabled = false;
     history.replaceState(null, '', location.pathname);
     render();
   });
+  // Leaving the page ends polling; a reload resumes from the draft in the URL.
+  window.addEventListener('pagehide', stopPolling);
 
   loadProviders();
   var m = location.hash.match(/^#draft=([0-9a-f-]{36})$/);

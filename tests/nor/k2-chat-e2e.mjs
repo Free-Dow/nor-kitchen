@@ -187,6 +187,169 @@ try {
   await shot('5-new-draft');
   step('New is blocked during a pending turn or save; no late response reaches the new draft');
 
+  // ---- Shef (mocked in the browser): same chat and preview, asynchronous replies, one save ----------
+  // The Paperclip side is NORA-14's Django transport; here the same-origin /nor/ endpoints are mocked
+  // with the documented snapshot contract. The recipe link points at a real recipe saved above.
+  const q = await ctx.newPage();
+  await q.addInitScript(() => { window.NOR_POLL_MS = 150; });
+  const uuid = () => crypto.randomUUID();
+  const mock = { draft: null, turns: [], gets: 0, saves: 0, saveBodies: [], posts: [], forbiddenLeak: [] };
+  const previewOf = (round) => ({
+    title: 'Kraft', yield_amount: round >= 2 ? '2500' : null, yield_unit: 'ml',
+    ingredients: [
+      { name: 'bein', amount: null, unit: 'kg', amount_text: '1–2', note: '' },
+      { name: 'løk', amount: round >= 2 ? '2' : null, unit: round >= 2 ? 'stk' : '', amount_text: '', note: '' },
+    ],
+    instructions: ['Brun beina.', 'La småkoke i 2 timer.'], notes: 'Start med 4 liter vann.',
+  });
+  const snapshot = () => {
+    const d = mock.draft, t = d.turns[d.turns.length - 1];
+    const done = t.pollsLeft <= 0;
+    const saved = t.kind === 'save' && done;
+    return {
+      id: d.id, revision: d.revision, preview: d.preview, questions: d.questions, saved_recipe_id: saved ? 1 : null,
+      provider: 'shef', operation: t.kind, request_id: t.id, state: !done ? 'pending' : saved ? 'saved' : 'reply',
+      reply_id: done ? t.replyId : null, reviewed_reply_id: t.kind === 'save' ? t.reviewed : null,
+      reply: done ? t.reply : '', error: null, can_abandon: false, recipe_url: saved ? t.recipeUrl : null,
+    };
+  };
+  const finish = (t) => {
+    const d = mock.draft;
+    if (t.kind === 'chat' && t.pollsLeft <= 0 && !t.applied) {
+      t.applied = true; d.preview = previewOf(t.round); d.questions = t.round === 1 ? ['Hva er utbyttet?'] : [];
+    }
+  };
+  const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  await q.route('**/nor/providers/', (r) => json(r, 200, { shef: true }));
+  await q.route(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/(?:save\/)?)?$/, async (route) => {
+    const req = route.request(), url = new URL(req.url());
+    const isSave = url.pathname.endsWith('/save/');
+    if (req.method() === 'GET') {
+      mock.gets++;
+      if (!mock.draft) return json(route, 404, { error: 'draft_not_found' });
+      const t = mock.draft.turns[mock.draft.turns.length - 1];
+      if (t.pollsLeft > 0) t.pollsLeft--;
+      finish(t);
+      return json(route, 200, snapshot());
+    }
+    const body = JSON.parse(req.postData());
+    mock.posts.push({ path: url.pathname, body });
+    if (JSON.stringify(Object.keys(req.headers())).includes('authorization') || req.postData().includes('paperclip')) mock.forbiddenLeak.push(url.pathname);
+    let status = 200;
+    if (isSave) {
+      let t = mock.draft.turns.find((x) => x.kind === 'save');
+      if (!t) {
+        mock.saves++;
+        t = { id: uuid(), kind: 'save', pollsLeft: 2, replyId: uuid(), reply: 'Lagret.', reviewed: body.reply_id, recipeUrl: mock.recipeUrl };
+        mock.draft.turns.push(t); mock.saveBodies.push(body);
+      }
+    } else if (!mock.draft) {
+      status = 201;
+      mock.draft = { id: body.request_id, revision: 1, preview: previewOf(0), questions: [], turns: [] };
+      mock.draft.turns.push({ id: body.request_id, kind: 'chat', round: 1, pollsLeft: 2, replyId: uuid(), reply: 'Her er et første utkast. <b>Sjekk utbyttet.</b>' });
+    } else if (!mock.draft.turns.some((x) => x.id === body.request_id)) {
+      assert.equal(body.revision, mock.draft.revision, 'client sends the displayed revision');
+      mock.draft.revision++;
+      const round = mock.draft.revision;
+      mock.draft.turns.push({ id: body.request_id, kind: 'chat', round, pollsLeft: 2, replyId: uuid(), reply: `Oppdatert, runde ${round}.` });
+    }
+    if (mock.dropNext) { mock.dropNext = false; return route.abort('connectionreset'); }   // processed, but the response is lost
+    return json(route, status, snapshot());
+  });
+
+  mock.recipeUrl = href;
+  await q.goto('/nor/');
+  await q.waitForSelector('#composer');
+  await q.waitForFunction(() => document.getElementById('provider').options.length > 1);
+  assert.equal(await q.locator('#provider option').last().innerText(), 'Shef');
+  await q.locator('#provider').selectOption('shef');
+
+  // Refinement 1: the question is asked asynchronously; the preview stays while pending.
+  await q.locator('#message').fill('Kraft med 1–2 kg bein og løk. Start med 4 liter vann.');
+  await q.locator('#send').click();
+  await q.waitForFunction(() => /Shef jobber/.test(document.getElementById('status').innerText));
+  assert.equal(await q.locator('#send').isDisabled(), true, 'Send disabled while Shef works');
+  await q.waitForFunction(() => document.querySelectorAll('#history li.shef').length === 1);
+  assert.match(await q.locator('#history li.shef').first().innerText(), /<b>Sjekk utbyttet\.<\/b>/, 'reply shown as text');
+  assert.equal(await q.locator('#history li.shef b').count(), 0, 'no HTML from the reply');
+  assert.match(await q.locator('#p-question-list').innerText(), /utbyttet/);
+  assert.equal(await q.locator('#save').isDisabled(), true, 'save blocked with an open question');
+  const draftId = (await q.evaluate(() => location.hash)).slice(7);
+  assert.equal(mock.draft.id, draftId, 'start UUID is the draft id');
+  step('Shef: start, pending, reply and question appear in order');
+
+  // Refinement 2 with a lost response: the same UUID is retried and Shef sees one turn.
+  mock.dropNext = true;
+  await q.locator('#message').fill('Det blir 2,5 liter, og 2 løk.');
+  await q.locator('#send').click();
+  await q.waitForFunction(() => document.querySelectorAll('#history li.user').length === 2);
+  const second = mock.posts.filter((x) => x.body.message === 'Det blir 2,5 liter, og 2 løk.');
+  assert.equal(second.length, 2, 'retried once after the lost response');
+  assert.equal(second[0].body.request_id, second[1].body.request_id, 'retry keeps the operation UUID');
+  assert.equal(mock.draft.turns.filter((x) => x.kind === 'chat').length, 2, 'Shef received it once');
+  // Reload while it is pending: the draft in the URL resumes and the reply still arrives, once.
+  await q.reload();
+  await q.waitForFunction(() => document.querySelectorAll('#history li.shef').length === 1);
+  assert.match(await q.locator('#history li.shef').innerText(), /runde 2/);
+  await q.waitForFunction(() => document.getElementById('p-questions').hidden);
+  assert.match(await q.locator('#p-yield').innerText(), /Gir 2500 ml/);
+  assert.match(await q.locator('#p-revision').innerText(), /versjon 2/);
+  assert.equal(await q.locator('#provider').isDisabled(), true, 'provider pinned to the draft');
+  assert.equal(await q.locator('#save').isDisabled(), false, 'save enabled after a valid reply');
+  assert.equal(await q.locator('#archive').isVisible(), true);
+  step('Shef: second refinement survives a lost response and a reload');
+
+  // One save, with the first response lost: the same request is replayed, one write.
+  mock.dropNext = true;
+  await q.locator('#save').click();
+  await q.waitForSelector('#open-recipe');
+  assert.equal(mock.saves, 1, 'exactly one save reached Shef');
+  const saveReq = mock.posts.filter((x) => x.path.endsWith('/save/'));
+  assert.equal(saveReq.length, 2, 'save replayed once');
+  assert.deepEqual(saveReq[0].body, saveReq[1].body, 'replay is identical');
+  assert.equal(saveReq[0].body.command, 'save');
+  assert.equal(saveReq[0].body.revision, 2);
+  assert.equal(saveReq[0].body.reply_id, mock.draft.turns.find((x) => x.id !== undefined && x.round === 2).replyId, 'save names the reviewed reply');
+  assert.equal(await q.locator('#open-recipe').getAttribute('href'), href, 'verified native recipe link');
+  assert.equal(await q.locator('#save').isHidden(), true);
+  assert.equal(await q.locator('#send').isDisabled(), true, 'saved draft takes no more turns');
+  step('Shef: one save, native recipe link shown');
+
+  // Polling stops once the work is finished, and on leaving the page.
+  const getsDone = mock.gets;
+  await q.waitForTimeout(700);
+  assert.equal(mock.gets, getsDone, 'no polling after the result');
+  assert.deepEqual(mock.forbiddenLeak, [], 'no credentials in requests');
+  const html = await q.content();
+  assert.doesNotMatch(html, /paperclip/i, 'no Paperclip reference in the page');
+  await q.locator('#open-recipe').click();
+  await q.waitForURL((u) => u.pathname === href);
+  await q.getByText('Kraft').first().waitFor({ timeout: 15000 });
+  step('Shef: link opens the recipe in Tandoor');
+  await q.close();
+
+  // Pending then leaving: no further polling. A new draft cancels the poll loop.
+  const r = await ctx.newPage();
+  await r.addInitScript(() => { window.NOR_POLL_MS = 150; });
+  let rgets = 0;
+  await r.route('**/nor/providers/', (rt) => json(rt, 200, { shef: true }));
+  await r.route(/\/nor\/drafts\/[0-9a-f-]{36}\/$/, (rt) => { rgets++; return json(rt, 200, { id: 'x', revision: 1, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: uuid(), state: 'pending', reply_id: null, reviewed_reply_id: null, reply: '', error: null, can_abandon: false, recipe_url: null }); });
+  await r.route(/\/nor\/drafts\/$/, (rt) => json(rt, 201, { id: JSON.parse(rt.request().postData()).request_id, revision: 1, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: JSON.parse(rt.request().postData()).request_id, state: 'pending', reply_id: null, reviewed_reply_id: null, reply: '', error: null, can_abandon: false, recipe_url: null }));
+  await r.goto('/nor/');
+  await r.waitForFunction(() => document.getElementById('provider').options.length > 1);
+  await r.locator('#provider').selectOption('shef');
+  await r.locator('#message').fill('Test');
+  await r.locator('#send').click();
+  await r.waitForFunction(() => /Shef jobber/.test(document.getElementById('status').innerText));
+  await r.waitForTimeout(500);
+  assert.ok(rgets >= 2, 'polls while pending');
+  await r.locator('#new-draft').click();
+  const atNew = rgets;
+  await r.waitForTimeout(600);
+  assert.equal(rgets, atNew, 'New draft stops polling');
+  await r.close();
+  step('Shef: polling stops on New draft');
+
   assert.deepEqual(errors, [], 'no page errors');
   console.log('K2 chat E2E OK');
 } catch (e) {
