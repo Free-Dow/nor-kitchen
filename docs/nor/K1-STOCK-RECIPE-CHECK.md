@@ -9,12 +9,12 @@ SSH forward in `K1-BASELINE.md`. Account `k1-tester`. Run date 2026-12-17.
 |---|---|
 | Playwright, Chromium headless, Pixel 7 emulation (412x915, touch), locale `nb-NO`, timezone Europe/Oslo | Done, results below |
 | Handset access (operator, reported on NORA-3) | Done: iPhone 17 Pro Max, Chrome, English, over the private HTTPS route `https://kitchen.northowned.no/`. Recipe list showed K1 Kanttilfeller, K1 Kraftkjøtt, K1 Middag and K1 Restore Check. |
-| Manual save, stock (2 liter, `1 kg bein`, `2 liter vann`) | **Pending.** The operator saved "Test 1" (recipe 5: servings 2, no label, `2 kg kjøtt`), which is not this example. |
-| Manual save, dinner (20 porsjoner, `5 kg kjøtt`, `1 kg løk`) | **Pending.** Not saved yet. |
-| Handset scaling, reset and reload amounts (1.5 kg bein, 4 kg kjøtt, resets) | **Pending.** Operator said scaling "seems to work fine"; no amounts reported. |
-| Handset repeat after coordinated restart | **Pending.** |
+| Manual save, stock (2 liter, `1 kg bein`, `2 liter vann`) | **Waived by Thomas (NORA-1).** Not performed on a handset. The operator saved "Test 1" (recipe 5: servings 2, no label, `2 kg kjøtt`), which is not this example. Playwright covers this recipe. |
+| Manual save, dinner (20 porsjoner, `5 kg kjøtt`, `1 kg løk`) | **Waived by Thomas (NORA-1).** Not performed on a handset. Playwright covers this recipe. |
+| Handset scaling, reset and reload amounts (1.5 kg bein, 4 kg kjøtt, resets) | **Waived by Thomas (NORA-1).** Operator said scaling "seems to work fine"; no amounts were reported. |
+| Handset repeat after coordinated restart | **Waived by Thomas (NORA-1).** The 20/20 Playwright runs before and after the restart are accepted instead. |
 
-Details in "Operator handset evidence". The Playwright rows above are emulation and are not a substitute for the pending handset rows.
+Decision (Thomas, NORA-1; PR #15 description): Thomas reached the private HTTPS route on his iPhone, manually saved "Test 1" and reported that scaling worked. That satisfies handset access; the remaining manual handset checks are waived; the 20/20 Playwright runs before and after the restart are accepted. The waived rows were not performed, and the Playwright rows are emulation, not handset measurements. Details in "Operator handset evidence".
 
 The recipes were saved through the stock Vue UI (edit form, bulk ingredient
 paste, save button) by the Playwright script, not through the API.
@@ -84,7 +84,7 @@ Other observations:
   chat/import flow should offer that whole-unit conversion for confirmation and
   keep decimal ingredient quantities as they are.
 
-## Operator handset evidence (partial)
+## Operator handset evidence
 
 Source: answers from the handset operator on NORA-3, not measured by the agent.
 
@@ -100,18 +100,18 @@ Persisted state of "Test 1", read afterwards with the `k1-tester` account throug
 
 This is not the specified stock example (2 liter, `1 kg bein`, `2 liter vann`), so it does not by itself confirm the 2 to 3 liter, 1.5 kg bein scaling. It does show that a handset save with a numeric yield and a metric ingredient persisted.
 
-Still unverified from a handset (the checklist below stays open):
+Not verified from a handset (waived by Thomas in NORA-1, see the status table):
 
 - The second manual recipe (20 porsjoner, 5 kg kjøtt, 1 kg løk).
 - Exact amounts for scaling, reset and reload on either recipe (1.5 kg bein, 4 kg kjøtt and the reset values).
 - Repeat after a coordinated `nor-k1.service` restart.
 - Locale: the handset used English, so Norwegian comma-decimal input on the handset is untested; only the Playwright `nb-NO` run covers it.
 
-The separate 20/20 Playwright runs above are emulation and are unchanged. Recipes 2 and 3 were not touched.
+The separate 20/20 Playwright runs above are emulation and are unchanged (accepted by Thomas). Recipes 2 and 3 were not touched.
 
 ## Phone checklist (to run on a real device)
 
-Status: **partially done** (see the status table at the top). Both manual saves and all amounts are pending.
+Status: **waived** by Thomas in NORA-1 except the iPhone access and "Test 1" save already recorded above. Kept as a repeatable procedure; nothing below was run on a handset.
 
 1. Open `https://kitchen.northowned.no/` (private HTTPS route, needs a Tailscale-connected handset) and sign in as `k1-tester`; record device, browser and locale. Fallback without Tailscale: forward 127.0.0.1:19429 to `kitchen` over SSH.
 2. Create and save both recipes by hand on the handset (do not use the Playwright fixtures and do not edit recipes 2 and 3; they stay for NORA-4). Use distinct names: "K1 Telefon Kraftkjøtt" with servings 2, label `liter`, ingredients `1 kg bein` and `2 liter vann`; "K1 Telefon Middag" with servings 20, label `porsjoner`, ingredients `5 kg kjøtt` and `1 kg løk`. Record the new recipe ids.
