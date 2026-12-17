@@ -40,6 +40,7 @@ try {
   assert.match(await entry.innerText(), /Recipe chat|Oppskriftschat/, 'menu entry label');
   await Promise.all([p.waitForURL((u) => u.pathname === '/nor/', { timeout: 15000 }), entry.click()]);
   await p.waitForSelector('#composer');
+  await p.waitForFunction(() => document.getElementById('provider').options.length > 0);   // providers load asynchronously
   assert.equal(new URL(p.url()).pathname, '/nor/');
   assert.ok(p.viewportSize().width < 500, 'phone viewport');
   assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'no horizontal overflow');
@@ -141,6 +142,7 @@ try {
   await p.unroute('**/nor/drafts/*/save/');
   await p.goto('/nor/');
   await p.waitForSelector('#composer');
+  await p.waitForFunction(() => document.getElementById('provider').options.length > 0);   // providers load asynchronously
   await p.locator('#message').fill('Kraft med 1–2 kg bein, løk og salt etter smak. Start med 4 liter vann.');
   await p.locator('#send').click();
   await p.waitForSelector('#preview:not([hidden])');
