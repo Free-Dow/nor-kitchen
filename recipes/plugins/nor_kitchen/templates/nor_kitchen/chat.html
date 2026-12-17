@@ -353,6 +353,13 @@
     state.recipeUrl = body.recipe_url || null;
     state.requestId = body.request_id; state.canAbandon = !!body.can_abandon;
     state.error = body.error || null;
+    // A restored snapshot can acknowledge an operation whose response was lost to pagehide:
+    // drop it so the next Send is a fresh message, and keep whatever is in the composer.
+    if (state.op && state.op.kind === 'chat' && body.request_id === state.op.id) {
+      var acked = state.op; state.op = null;
+      addHistory('user', acked.message);
+      if ($('message').value.trim() === acked.message) $('message').value = '';
+    }
     if (body.reply_id && !state.seen[body.reply_id]) {
       state.seen[body.reply_id] = true;
       if (body.reply) addHistory('shef', body.reply);
@@ -600,7 +607,7 @@
         } else if (res.status === 404 && res.body) {
           state.loading = false; state.id = null;
           history.replaceState(null, '', location.pathname);
-          failure(res, 'Kunne ikke laste utkastet.'); render();
+          failure(res, 'Kunne ikke laste utkastet.'); render(); refreshButtons();
         } else if (res.status === 401 || res.status === 403) {
           failure(res, 'Kunne ikke laste utkastet.');   // stay blocked; the draft is kept for after login
         } else { retry(); }

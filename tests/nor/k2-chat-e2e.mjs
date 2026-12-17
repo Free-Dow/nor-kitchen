@@ -445,6 +445,54 @@ try {
   step('Shef: restored from the back/forward cache, a pending draft resumes and Send is released');
   await u.close(); await v.close();
 
+  // Leaving during a POST that the server commits: the restored snapshot acknowledges the old operation,
+  // and the next Send is the new refinement, not a replay of the old message.
+  const w = await ctx.newPage();
+  await w.addInitScript(() => { window.NOR_POLL_MS = 150; });
+  const wposts = [];
+  let wfirst = null;
+  const wsnap = (rid, rev) => ({ id: wfirst, revision: rev, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: rid, state: 'reply', reply_id: uuid(), reviewed_reply_id: null, reply: 'Svar ' + rev, error: null, can_abandon: false, recipe_url: null });
+  await w.route('**/nor/providers/', (rt) => json(rt, 200, { shef: true }));
+  await w.route(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/)?$/, (rt) => {
+    const req = rt.request();
+    if (req.method() === 'POST') {
+      const b = JSON.parse(req.postData());
+      wposts.push({ path: new URL(req.url()).pathname, body: b });
+      if (wposts.length === 1) { wfirst = b.request_id; return new Promise(() => {}); }   // committed, response never arrives
+      return json(rt, 200, wsnap(b.request_id, 2));
+    }
+    return json(rt, 200, wsnap(wfirst, 1));
+  });
+  await w.goto('/nor/');
+  await w.waitForFunction(() => document.getElementById('provider').options.length > 1);
+  await w.locator('#provider').selectOption('shef');
+  await w.locator('#message').fill('Første melding');
+  await w.locator('#send').click();
+  await w.waitForFunction(() => document.getElementById('send').textContent === 'Venter …');
+  await w.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+  await w.locator('#message').fill('Ny forbedring');
+  await w.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  await w.waitForFunction(() => document.querySelectorAll('#history li.shef').length === 1 && !document.getElementById('send').disabled, null, { timeout: 15000 });
+  assert.equal(await w.locator('#message').inputValue(), 'Ny forbedring', 'new composer text preserved');
+  await w.locator('#send').click();
+  await w.waitForFunction(() => document.querySelectorAll('#history li.shef').length === 2, null, { timeout: 15000 });
+  assert.equal(wposts.length, 2);
+  assert.equal(wposts[1].body.message, 'Ny forbedring', 'the new text is sent, not the old message');
+  assert.notEqual(wposts[1].body.request_id, wposts[0].body.request_id, 'new UUID');
+  assert.equal(wposts[1].path, '/nor/drafts/' + wfirst + '/');
+  step('Shef: leaving during a committed POST, then sending a refinement after restoration');
+
+  // A 404 on a draft without a preview restores the composer.
+  const x = await ctx.newPage();
+  await x.route('**/nor/providers/', (rt) => json(rt, 200, { shef: true }));
+  await x.route(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/)?$/, (rt) => json(rt, 404, { error: 'draft_not_found' }));
+  await x.goto('/nor/#draft=' + uuid());
+  await x.waitForFunction(() => document.getElementById('provider').options.length > 1);
+  await x.waitForFunction(() => !document.getElementById('send').disabled, null, { timeout: 15000 });
+  assert.doesNotMatch(x.url(), /#draft=/, 'draft cleared');
+  step('Shef: a 404 draft with no preview leaves Send enabled');
+  await w.close(); await x.close();
+
   assert.deepEqual(errors, [], 'no page errors');
   console.log('K2 chat E2E OK');
 } catch (e) {
