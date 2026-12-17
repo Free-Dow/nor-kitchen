@@ -605,9 +605,14 @@
           if (res.body.provider === 'shef') { $('provider').value = 'shef'; applyShef(res.body); } else apply(res.body);
           refreshButtons();
         } else if (res.status === 404 && res.body) {
-          state.loading = false; state.id = null;
+          // The draft is gone: drop everything tied to it (preview, reply, saved state, pending operation)
+          // but keep what the user typed in the composer.
+          stopPolling();
+          state = fresh();
+          $('history').textContent = ''; $('intro').hidden = false;
           history.replaceState(null, '', location.pathname);
-          failure(res, 'Kunne ikke laste utkastet.'); render(); refreshButtons();
+          render(); refreshButtons();
+          failure(res, 'Kunne ikke laste utkastet.');
         } else if (res.status === 401 || res.status === 403) {
           failure(res, 'Kunne ikke laste utkastet.');   // stay blocked; the draft is kept for after login
         } else { retry(); }

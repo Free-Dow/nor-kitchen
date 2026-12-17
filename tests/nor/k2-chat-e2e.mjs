@@ -493,6 +493,43 @@ try {
   step('Shef: a 404 draft with no preview leaves Send enabled');
   await w.close(); await x.close();
 
+  // A draft that was loaded with a preview and is now gone (404) on return: no stale save, fresh start with the typed text.
+  const y = await ctx.newPage();
+  await y.addInitScript(() => { window.NOR_POLL_MS = 150; });
+  const yposts = [];
+  let ygone = false;
+  const yid = uuid();
+  await y.route('**/nor/providers/', (rt) => json(rt, 200, { shef: true }));
+  await y.route(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/(?:save\/)?)?$/, (rt) => {
+    const req = rt.request(), path = new URL(req.url()).pathname;
+    if (req.method() === 'POST') {
+      const b = JSON.parse(req.postData());
+      yposts.push({ path, body: b });
+      return json(rt, 201, { id: b.request_id, revision: 1, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: b.request_id, state: 'reply', reply_id: uuid(), reviewed_reply_id: null, reply: 'Nytt', error: null, can_abandon: false, recipe_url: null });
+    }
+    if (ygone) return json(rt, 404, { error: 'draft_not_found' });
+    return json(rt, 200, { id: yid, revision: 1, preview: previewOf(2), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: uuid(), state: 'reply', reply_id: uuid(), reviewed_reply_id: null, reply: 'Klar', error: null, can_abandon: false, recipe_url: null });
+  });
+  await y.goto('/nor/#draft=' + yid);
+  await y.waitForFunction(() => !document.getElementById('save').disabled, null, { timeout: 15000 });
+  ygone = true;
+  await y.locator('#message').fill('Helt ny oppskrift');
+  await y.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  await y.waitForFunction(() => document.getElementById('preview').hidden && !document.getElementById('send').disabled, null, { timeout: 15000 });
+  assert.equal(await y.locator('#save').isDisabled(), true, 'Save unavailable');
+  assert.equal(await y.locator('#archive').isDisabled(), true, 'Archive unavailable');
+  assert.equal(await y.locator('#message').inputValue(), 'Helt ny oppskrift', 'typed text kept');
+  assert.doesNotMatch(y.url(), /#draft=/, 'draft cleared');
+  await y.locator('#send').click();
+  await y.waitForFunction(() => document.querySelectorAll('#history li.shef').length === 1, null, { timeout: 15000 });
+  assert.equal(yposts.length, 1);
+  assert.equal(yposts[0].path, '/nor/drafts/', 'fresh draft start path');
+  assert.equal(yposts[0].body.message, 'Helt ny oppskrift');
+  assert.ok(!yposts[0].body.revision, 'no obsolete revision');
+  assert.ok(!yposts.some((z) => /save|null/.test(z.path)), 'no save to a missing draft');
+  step('Shef: a restored draft that now returns 404 resets Save/Archive and starts fresh with the typed text');
+  await y.close();
+
   assert.deepEqual(errors, [], 'no page errors');
   console.log('K2 chat E2E OK');
 } catch (e) {
