@@ -1,4 +1,4 @@
-name: NOR Kitchen K1 recovery
+name: NOR Kitchen startup and recovery
 
 on:
   push:
@@ -28,5 +28,5 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           for script in scripts/nor/k1-{prepare,start,db,drill}; do bash -n "$script"; done
-          python3 -m py_compile scripts/nor/k1-smoke.py
+          python3 -m py_compile scripts/nor/k1-smoke.py tests/nor/check-plugin-startup.py
           scripts/nor/k1-drill

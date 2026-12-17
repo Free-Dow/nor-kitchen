@@ -53,3 +53,17 @@ Use the original quantities for each calculation. Keep final liquid yield distin
 ## Working agreements
 
 Keep each task in a focused PR with tests and a short handoff. Follow the target repository's review rules. Preserve Tandoor's standard API for kitshn. Keep AI controls in the web app initially. Record unavoidable upstream edits and repeat the cooking and compatibility tests on upgrades. Defer a mobile fork, dashboard work and unrelated services until the recipe flow passes.
+
+## K2 staging provider check
+
+On 2026-12-17, the Tandoor database on kitchen (CT 3041) had zero
+`AiProvider` rows. The running service exposed no model provider credential
+variable names. Paperclip connection metadata showed catalog setup options
+for AI accounts and no installed staging inference connection. The run's
+visible secret bindings contained no staging model credential. Company-wide
+secret metadata was outside this run's access.
+
+Tandoor's existing credential path is the server-side `AiProvider.api_key`
+field, with `model_name` selecting the model and `AI_ALLOWED_URLS` governing
+custom endpoints. Staging has no confirmed provider and credential binding
+for real model calls. The plugin startup check uses no model calls.

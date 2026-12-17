@@ -75,7 +75,8 @@ cookbook/static/vue
 vue/webpack-stats.json
 /docker-compose.override.yml
 vue/node_modules
-/recipes/plugins
+/recipes/plugins/*
+!/recipes/plugins/nor_kitchen/
 vetur.config.js
 cookbook/static/vue
 vue/webpack-stats.json
