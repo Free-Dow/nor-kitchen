@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# NORA-12: run the mobile chat against the pinned Tandoor image with a scripted model.
+# Needs K2_PLAYWRIGHT_DIR: a directory whose node_modules contains `playwright`,
+# and a Chromium it can start. Set K1_PG_BINDIR if pg_config is not on PATH.
+# Optional K2_IMAGE_ROOTFS=<extracted pinned image rootfs> replaces the crane download.
+# Optional K2_SHOTS=<dir> saves phone screenshots.
+set -euo pipefail
+umask 077
+
+scripts=$(dirname "$(realpath "$0")")
+repo=$(realpath "$scripts/../..")
+pg_bin=${K1_PG_BINDIR:-$(pg_config --bindir)}
+scratch=$(mktemp -d "${TMPDIR:?Set TMPDIR to disk-backed scratch}/nor-k2.XXXXXXXX")
+app_pid=
+export K1_PGPORT=19441 K2_PORT=19442
+
+cleanup() {
+    local status=$?
+    if [[ -n $app_pid ]]; then
+        child=$(pgrep -P "$app_pid" -x tini || true)
+        if [[ -n $child ]]; then kill -TERM "$child" 2>/dev/null || true; else kill -KILL "$app_pid" 2>/dev/null || true; fi
+        wait "$app_pid" || true
+    fi
+    if [[ -f "$scratch/postgres/postmaster.pid" ]]; then
+        "$pg_bin/pg_ctl" -D "$scratch/postgres" -m fast -w stop
+    fi
+    if (( status != 0 )) && [[ -f "$scratch/server.log" ]]; then tail -n 50 "$scratch/server.log" >&2; fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+openssl rand -hex 32 > "$scratch/postgres-password"
+openssl rand -hex 24 > "$scratch/password"
+"$pg_bin/initdb" -D "$scratch/postgres" --encoding=UTF8 --no-locale \
+    --username=nor_k1 --pwfile="$scratch/postgres-password" \
+    --auth-local=scram-sha-256 --auth-host=scram-sha-256 >/dev/null
+"$pg_bin/pg_ctl" -D "$scratch/postgres" -l "$scratch/postgres.log" \
+    -o "-h 127.0.0.1 -p $K1_PGPORT -k $scratch" -w start
+
+if [[ -n ${K2_IMAGE_ROOTFS:-} ]]; then
+    # Local runs without crane: copy an already extracted pinned image's root filesystem.
+    mkdir -- "$scratch/app" "$scratch/app/state" "$scratch/app/state/media"
+    cp -a "$K2_IMAGE_ROOTFS" "$scratch/app/rootfs"
+    mkdir -p "$scratch/app/rootfs/state"
+    openssl rand -hex 48 > "$scratch/app/state/secret-key"
+else
+    "$scripts/k1-prepare" "$scratch/app"
+fi
+git -C "$repo" archive HEAD recipes/plugins/nor_kitchen |
+    tar -xf - -C "$scratch/app/rootfs/opt/recipes"
+# Serve the frontend built from this checkout so the menu entry is the one that ships.
+"$scripts/k2-build-frontend" >"$scratch/frontend.log" 2>&1 || { tail -n 30 "$scratch/frontend.log" >&2; exit 1; }
+rm -rf -- "$scratch/app/rootfs/opt/recipes/cookbook/static/vue3"
+cp -a "$repo/cookbook/static/vue3" "$scratch/app/rootfs/opt/recipes/cookbook/static/vue3"
+printf 'nor_k1_k2\n' > "$scratch/app/state/postgres-db"
+cp "$scratch/postgres-password" "$scratch/app/state/"
+PGPASSWORD=$(cat "$scratch/postgres-password") createdb -w -h 127.0.0.1 -p "$K1_PGPORT" -U nor_k1 nor_k1_k2
+cp "$scratch/password" "$scratch/app/state/k2-password"
+
+"$scripts/k1-start" "$scratch/app" "$K2_PORT" migrate --noinput >"$scratch/migrate.log" 2>&1 ||
+    { tail -n 30 "$scratch/migrate.log" >&2; exit 1; }
+"$scripts/k1-start" "$scratch/app" "$K2_PORT" collectstatic --noinput >"$scratch/static.log" 2>&1 ||
+    { tail -n 30 "$scratch/static.log" >&2; exit 1; }
+cp "$repo/tests/nor/k2-chat-server.py" "$scratch/app/state/k2-chat-server.py"
+K2_PORT=$K2_PORT K2_PASSWORD_FILE=/state/k2-password \
+    "$scripts/k1-start" "$scratch/app" "$K2_PORT" shell --no-imports -c \
+    "$(printf 'import os\nos.environ.setdefault("K2_PORT", "%s")\nos.environ["K2_PASSWORD_FILE"]="/state/k2-password"\nexec(open("/state/k2-chat-server.py").read())\n' "$K2_PORT")" \
+    >"$scratch/server.log" 2>&1 &
+app_pid=$!
+for ((attempt = 0; attempt < 120; attempt++)); do
+    kill -0 "$app_pid" 2>/dev/null || exit 1
+    curl -fsSL --max-time 2 "http://127.0.0.1:$K2_PORT/accounts/login/" -o /dev/null 2>/dev/null && break
+    sleep 1
+done
+
+shots=${K2_SHOTS:-}
+if [[ -n $shots ]]; then mkdir -p "$shots"; fi
+# ES modules resolve packages from the script's directory, so run a copy beside node_modules.
+mkdir "$scratch/e2e"
+ln -s "$(realpath "${K2_PLAYWRIGHT_DIR:?Set K2_PLAYWRIGHT_DIR to a directory with node_modules/playwright}")/node_modules" "$scratch/e2e/node_modules"
+cp "$repo/tests/nor/k2-chat-e2e.mjs" "$scratch/e2e/"
+K2_URL="http://127.0.0.1:$K2_PORT" K2_PASSWORD_FILE="$scratch/password" \
+    node "$scratch/e2e/k2-chat-e2e.mjs" ${shots:+"$shots"}

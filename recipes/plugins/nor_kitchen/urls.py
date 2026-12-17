@@ -1,14 +1,16 @@
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponse
+from django.shortcuts import render
 from django.urls import path
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from .views import recipe_draft, save_recipe_draft
 
 
+@never_cache
 @ensure_csrf_cookie
 def index(request):
-    return HttpResponse('NOR Kitchen', content_type='text/plain')
+    return render(request, 'nor_kitchen/chat.html')
 
 
 app_name = 'nor_kitchen'

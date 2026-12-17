@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# NORA-12: build the Tandoor Vue frontend from this checkout, including the NOR Kitchen plugin
+# (the "Recipe chat" menu entry). Output: cookbook/static/vue3 (git-ignored).
+# Deploy: copy that directory over <app>/cookbook/static/vue3 in the image and run
+# `manage.py collectstatic --noinput`; scripts/nor/k2-chat-drill does exactly this.
+set -euo pipefail
+repo=$(realpath "$(dirname "$(realpath "$0")")/../..")
+cd "$repo/vue3"
+yarn_cmd=(yarn); command -v yarn >/dev/null || yarn_cmd=(corepack yarn)
+"${yarn_cmd[@]}" install --frozen-lockfile
+"${yarn_cmd[@]}" build
+grep -rlq 'NOR_Recipe_Chat' "$repo/cookbook/static/vue3/assets" ||
+    { echo "NOR Kitchen menu entry missing from the built frontend" >&2; exit 1; }
