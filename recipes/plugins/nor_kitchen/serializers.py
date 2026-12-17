@@ -64,3 +64,14 @@ class TurnSerializer(serializers.Serializer):
 
 class SaveSerializer(serializers.Serializer):
     revision = serializers.IntegerField(min_value=1, max_value=2147483647)
+
+
+class ShefTurnSerializer(serializers.Serializer):
+    message = serializers.CharField(max_length=8000)
+    request_id = serializers.UUIDField()
+    revision = serializers.IntegerField(min_value=1, max_value=2147483646, required=False)
+
+
+class ShefSaveSerializer(SaveSerializer):
+    reply_id = serializers.UUIDField()
+    command = serializers.ChoiceField(choices=['save', 'archive'])

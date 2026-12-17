@@ -107,6 +107,15 @@ class RecipeDraftTests(TestCase):
         self.assertFalse(Recipe._base_manager.exists())
         self.assertEqual(AiLog.objects.filter(function="NOR_RECIPE_DRAFT", space=self.space).count(), 2)
 
+    def test_direct_provider_is_pinned(self):
+        _, url = self.start_draft()
+        other_provider = AiProvider.objects.create(name='Another model', space=self.space, model_name='openai/gpt-4o')
+        response = self.client.post(url, {
+            'message': 'Endre oppskriften', 'revision': 1, 'provider_id': other_provider.pk,
+        }, content_type='application/json')
+        self.assertEqual(response.json(), {'error': 'provider_changed'})
+        self.assertEqual(self.completion.call_count, 1)
+
     def test_partial_provider_questions_cover_each_missing_amount(self):
         yield_question = 'How much does the finished recipe make, and in what unit?'
         onion_question = 'How much løk do you use?'

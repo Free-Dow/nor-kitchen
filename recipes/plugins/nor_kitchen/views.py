@@ -7,7 +7,7 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_GET, require_http_methods
 from rest_framework.exceptions import ValidationError
 
 from cookbook.helper.ai_helper import can_perform_ai_request
@@ -18,6 +18,7 @@ from .models import RecipeDraft
 from .provider import DraftProviderError, refine_preview
 from .save import create_native_recipe
 from .serializers import SaveSerializer, TurnSerializer
+from .shef_views import read_shef, shef_client, submit_shef_save, submit_shef_turn
 
 
 def error(code, status):
@@ -48,6 +49,7 @@ def read_json(request):
         return None, error('invalid_json', 400)
 
 
+@transaction.non_atomic_requests
 @never_cache
 @login_required
 @csrf_protect
@@ -65,13 +67,23 @@ def recipe_draft(request, draft_id=None):
         if draft is None:
             return error('draft_not_found', 404)
         if request.method == 'GET':
-            return draft_response(draft)
-        if draft.saved_recipe_id is not None:
+            return read_shef(request, draft) if draft.provider == 'shef' else draft_response(draft)
+        if draft.provider == 'direct' and draft.saved_recipe_id is not None:
             return error('draft_saved', 409)
 
     data, failure = read_json(request)
     if failure is not None:
         return failure
+
+    if not isinstance(data, dict):
+        return error('invalid_turn', 400)
+    selection = data.get('provider')
+    if draft and (selection == 'shef') != (draft.provider == 'shef'):
+        return error('provider_changed', 409)
+    if selection == 'shef':
+        return submit_shef_turn(request, draft, data)
+    if selection not in (None, 'direct'):
+        return error('invalid_turn', 400)
 
     turn = TurnSerializer(data=data)
     if not turn.is_valid():
@@ -84,7 +96,10 @@ def recipe_draft(request, draft_id=None):
     if draft is not None and revision != draft.revision:
         return error('draft_changed', 409)
 
-    provider = AiProvider.objects.filter(pk=turn.validated_data['provider_id']).filter(
+    provider_id = turn.validated_data['provider_id']
+    if draft and draft.ai_provider_id not in (None, provider_id):
+        return error('provider_changed', 409)
+    provider = AiProvider.objects.filter(pk=provider_id).filter(
         Q(space=request.space) | Q(space__isnull=True),
     ).first()
     if provider is None or not can_perform_ai_request(request.space):
@@ -97,10 +112,10 @@ def recipe_draft(request, draft_id=None):
         return error('provider_failed', 502)
 
     if draft is None:
-        draft = drafts.create(owner=request.user, space=request.space, **result)
+        draft = drafts.create(owner=request.user, space=request.space, ai_provider_id=provider_id, **result)
         return draft_response(draft, status=201)
 
-    if not drafts.filter(pk=draft.pk, revision=revision, saved_recipe_id__isnull=True).update(revision=revision + 1, **result):
+    if not drafts.filter(pk=draft.pk, revision=revision, saved_recipe_id__isnull=True).update(revision=revision + 1, ai_provider_id=provider_id, **result):
         return error('draft_changed', 409)
     draft.revision = revision + 1
     draft.preview = result['preview']
@@ -108,6 +123,7 @@ def recipe_draft(request, draft_id=None):
     return draft_response(draft)
 
 
+@transaction.non_atomic_requests
 @never_cache
 @login_required
 @csrf_protect
@@ -119,6 +135,12 @@ def save_recipe_draft(request, draft_id):
     data, failure = read_json(request)
     if failure is not None:
         return failure
+    candidate = RecipeDraft.objects.filter(pk=draft_id, owner=request.user, space=request.space).first()
+    if candidate is None:
+        return error('draft_not_found', 404)
+    if candidate.provider == 'shef':
+        return submit_shef_save(request, candidate, data)
+
     save = SaveSerializer(data=data)
     if not save.is_valid():
         return error('invalid_save', 400)
@@ -144,3 +166,13 @@ def save_recipe_draft(request, draft_id):
         return JsonResponse({'error': 'invalid_draft', 'details': exc.detail}, status=400)
 
     return JsonResponse({'recipe_id': recipe.pk}, status=201)
+
+
+@never_cache
+@login_required
+@require_GET
+def draft_providers(request):
+    if not getattr(request, 'space', None) or not has_group_permission(request, ('user',), no_cache=True):
+        return error('space_access_required', 403)
+    client, _ = shef_client(request)
+    return JsonResponse({'shef': client is not None})
