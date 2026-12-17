@@ -73,6 +73,7 @@ for name in source restore; do
 done
 "$scripts/k1-start" "$scratch/source" 19432 shell --no-imports -c \
     "$(cat "$scripts/../../tests/nor/check-plugin-startup.py")"
+"$scripts/k1-start" "$scratch/source" 19432 test recipes.plugins.nor_kitchen --noinput
 openssl rand -hex 24 > "$scratch/password"
 start "$scratch/source" 19432
 smoke enroll
