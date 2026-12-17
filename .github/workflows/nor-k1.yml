@@ -61,4 +61,5 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bash -n scripts/nor/k2-chat-drill
           bash -n scripts/nor/k2-build-frontend
+          bash -n scripts/nor/k2-stage
           scripts/nor/k2-chat-drill
