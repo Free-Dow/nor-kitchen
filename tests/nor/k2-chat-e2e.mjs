@@ -520,6 +520,8 @@ try {
   assert.equal(await y.locator('#archive').isDisabled(), true, 'Archive unavailable');
   assert.equal(await y.locator('#message').inputValue(), 'Helt ny oppskrift', 'typed text kept');
   assert.doesNotMatch(y.url(), /#draft=/, 'draft cleared');
+  console.log('y before send:', JSON.stringify({ provider: await y.locator('#provider').inputValue(), status: await y.locator('#status').innerText(), url: y.url() }));
+  y.on('request', (rq) => { if (rq.method() === 'POST') console.log('y POST', rq.url()); });
   await y.locator('#send').click();
   await y.waitForFunction(() => document.querySelectorAll('#history li.shef').length === 1, null, { timeout: 15000 });
   assert.equal(yposts.length, 1);
