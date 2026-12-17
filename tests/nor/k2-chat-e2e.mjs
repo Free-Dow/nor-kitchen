@@ -14,7 +14,8 @@ const browser = await chromium.launch();
 const ctx = await browser.newContext({ ...devices['Pixel 7'], locale: 'nb-NO', timezoneId: 'Europe/Oslo', baseURL: base });
 const p = await ctx.newPage();
 const errors = [];
-p.on('pageerror', (e) => errors.push(String(e)));
+// Only errors from the NOR page count; stock Tandoor pages have their own console noise.
+p.on('pageerror', (e) => { if (new URL(p.url()).pathname === '/nor/') errors.push(String(e)); });
 const shot = async (n) => { if (shots) await p.screenshot({ path: `${shots}/${n}.png`, fullPage: true }); };
 const step = (n) => console.log(`PASS ${n}`);
 const text = (sel) => p.locator(sel).innerText();
