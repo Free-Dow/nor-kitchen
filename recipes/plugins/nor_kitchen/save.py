@@ -20,7 +20,7 @@ def native_ingredient(ingredient, order):
     }
 
 
-def create_native_recipe(request, draft):
+def saveable_preview(draft):
     result = DraftResultSerializer(data={'preview': draft.preview, 'questions': draft.questions})
     result.is_valid(raise_exception=True)
     preview = result.validated_data['preview']
@@ -32,6 +32,11 @@ def create_native_recipe(request, draft):
     if not preview['instructions'] or not preview['ingredients']:
         raise ValidationError({'preview': _('Add ingredients and instructions before saving.')})
 
+    return preview
+
+
+def create_native_recipe(request, draft):
+    preview = saveable_preview(draft)
     steps = [
         {'instruction': instruction, 'order': order, 'ingredients': []}
         for order, instruction in enumerate(preview['instructions'])
@@ -42,7 +47,7 @@ def create_native_recipe(request, draft):
     ]
     recipe = RecipeSerializer(context={'request': request}, data={
         'name': preview['title'],
-        'servings': int(yield_amount),
+        'servings': int(preview['yield_amount']),
         'servings_text': preview['yield_unit'],
         'internal': True,
         'description': preview['notes'],

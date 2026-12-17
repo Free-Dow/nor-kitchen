@@ -83,3 +83,79 @@ The native recipe stores instructions in preview order. Its recipe-wide
 ingredient list is attached to the first step, in preview order. Ranges and
 seasoning quantities appear in ingredient notes and are unscaled. Existing
 foods and units are matched by name or plural name in the active space.
+
+## Paperclip Shef
+
+GET `/nor/providers/` returns `{"shef":true}` when Shef is available for the
+signed-in user and active space. Offer the existing Tandoor AI provider list
+alongside Shef. Provider selection is pinned when the draft is created. An
+older direct draft pins its provider on its first successful follow-up.
+
+| Action | Existing endpoint | Shef JSON |
+| --- | --- | --- |
+| Start | POST `/nor/drafts/` | `{"provider":"shef","request_id":"<uuid>","message":"…"}` |
+| Continue | POST `/nor/drafts/<id>/` | `{"provider":"shef","request_id":"<uuid>","revision":1,"message":"…"}` |
+| Abandon timed-out chat | POST `/nor/drafts/<id>/` | `{"provider":"shef","action":"abandon","request_id":"<current operation UUID>","revision":2}` |
+| Poll | GET `/nor/drafts/<id>/` | No body |
+| Save | POST `/nor/drafts/<id>/save/` | `{"revision":2,"reply_id":"<uuid>","command":"save"}` (or `"command":"archive"`) |
+
+Generate a fresh UUID for each chat submission. Hold on to the UUID and the
+original body until the request is acknowledged. On a lost response, retry the
+same body and UUID. Starting returns 201, or 200 on replay. The start UUID is
+also the draft ID, so the client can recover it by polling. A new turn increments
+the revision immediately, and that revision remains stable while processing.
+Wait for the current turn to finish before submitting a new one. On 409
+`turn_pending` or `draft_changed`, refresh the snapshot. Reusing an operation
+UUID with different input returns 409 `request_id_conflict`. An attempt to
+change the pinned provider returns 409 `provider_changed`.
+
+Shef returns the complete draft snapshot on every successful HTTP request.
+It includes these additional fields.
+
+| Field | Interpretation |
+| --- | --- |
+| `provider` | `shef` |
+| `operation` | `chat` or `save` |
+| `request_id` | UUID of the current operation |
+| `state` | `pending`, `reply`, `error`, or `saved` |
+| `reply_id`, `reply` | Accepted comment UUID or null, and plain-text reply or empty string |
+| `reviewed_reply_id` | Original chat reply UUID on a save snapshot, otherwise null |
+| `error` | Stable code or null |
+| `can_abandon` | Whether the current timed-out chat can be abandoned |
+| `recipe_url` | Same-origin Tandoor path or null |
+
+Render only newly observed `reply_id` values in the transcript. During
+`pending`, continue to display the last preview. A blank initial preview
+has the usual structure, and questions and ingredient ranges use the same
+fields as direct drafts. Poll with a delay between requests, such as two
+seconds, and stop when leaving the draft. A transient `paperclip_unavailable`
+can be retried with backoff. When issue creation failed, retry the original
+start POST with its UUID. When the comment write is uncertain, polling can
+reconcile the original comment even after `delivery_uncertain` or
+`reply_timeout`. Show that status and retain the draft. Never automatically
+send the same intent with a fresh UUID after an uncertain write.
+
+After two minutes without a reply, a chat snapshot exposes
+`can_abandon: true`. Offer an explicit **Abandon turn** action and tell the
+user that Shef may already have received the message. On success, the
+snapshot shows `error: "chat_abandoned"` and retains the revision, preview
+and questions. Stop polling that operation. Tandoor ignores any late reply
+for the abandoned turn. The user can send a new chat turn against the
+returned revision. Enable save again only after a new valid chat reply.
+Repeat the abandon POST with the same body after a lost response. On 409
+`draft_changed` or `turn_not_abandonable`, refresh the snapshot. Save and
+archive operations cannot be abandoned and still require reconciliation.
+
+Only a fresh user action against the displayed revision and chat reply UUID
+should invoke save or archive. Keep those same values if retrying after a
+lost response. On reconnect, a save snapshot carries the original chat reply
+UUID as `reviewed_reply_id`. The command applies to the saved preview for that revision and
+pauses new turns until the save completes. Repeated requests for the same
+command return its current snapshot. After a terminal error, the user may
+correct the draft. A fresh save can proceed on a new revision only if Shef
+confirmed that no recipe was written (`save_failed`). An uncertain write
+or invalid receipt blocks further saves on the draft with `save_unresolved`. A
+deleted recipe shows `saved_recipe_missing` and clears `recipe_url`. The direct
+provider continues to use the synchronous save response above.
+
+See [the Shef integration contract](K2-SHEF.md) for the relay and agent protocol.
