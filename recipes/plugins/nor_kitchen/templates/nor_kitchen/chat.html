@@ -386,7 +386,8 @@
     var attempt = 0;
     function go() {
       return call('POST', url, payload).then(function (res) {
-        if (res.status === 502 || res.status === 504 || (res.status === 503 && res.body === null)) throw new Error('retry');
+        // Any 5xx is uncertain: Django can commit the turn and still answer 500, so keep the UUID and replay.
+        if (res.status >= 500) throw new Error('retry');
         return res;
       }).catch(function () {
         attempt++;
@@ -570,6 +571,15 @@
   });
   // Leaving the page ends polling; a reload resumes from the draft in the URL.
   window.addEventListener('pagehide', stopPolling);
+  // Restored from the back/forward cache: pagehide cancelled polling and invalidated in-flight callbacks,
+  // so reload the selected draft; applyShef restarts polling when it is still pending.
+  window.addEventListener('pageshow', function (ev) {
+    if (!ev.persisted || !state.id) return;
+    stopPolling();
+    state.busy = false; state.pending = false;
+    if (state.op && state.op.kind === 'save') state.op = null;
+    loadInitial(state.id);
+  });
 
   loadProviders();
   var m = location.hash.match(/^#draft=([0-9a-f-]{36})$/);

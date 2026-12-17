@@ -387,6 +387,64 @@ try {
   await t.close();
   step('Shef: deleted saved recipe shows the error, no link, draft closed');
 
+  // First message: the server records the turn but answers 500. The retry reuses the UUID and the draft.
+  const u = await ctx.newPage();
+  await u.addInitScript(() => { window.NOR_POLL_MS = 150; });
+  const uposts = [];
+  let committed = null;
+  await u.route('**/nor/providers/', (rt) => json(rt, 200, { shef: true }));
+  await u.route(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/)?$/, (rt) => {
+    const req = rt.request();
+    if (req.method() === 'POST') {
+      const b = JSON.parse(req.postData());
+      uposts.push({ path: new URL(req.url()).pathname, id: b.request_id });
+      const first = committed === null;
+      committed = committed || b.request_id;   // the turn is committed on the first POST
+      const snapU = { id: committed, revision: 1, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: committed, state: 'reply', reply_id: uuid(), reviewed_reply_id: null, reply: 'Hei fra Shef', error: null, can_abandon: false, recipe_url: null };
+      if (first) return json(rt, 500, { error: 'internal' });
+      return json(rt, 200, snapU);
+    }
+    return json(rt, 200, { id: committed, revision: 1, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: committed, state: 'reply', reply_id: uuid(), reviewed_reply_id: null, reply: 'Hei fra Shef', error: null, can_abandon: false, recipe_url: null });
+  });
+  await u.goto('/nor/');
+  await u.waitForFunction(() => document.getElementById('provider').options.length > 1);
+  await u.locator('#provider').selectOption('shef');
+  await u.locator('#message').fill('Lag kraft');
+  await u.locator('#send').click();
+  await u.waitForFunction(() => document.querySelectorAll('#history li.shef').length === 1, null, { timeout: 15000 });
+  assert.ok(uposts.length >= 2, 'the 500 was retried');
+  assert.equal(new Set(uposts.map((x) => x.id)).size, 1, 'same UUID on every attempt');
+  assert.ok(uposts.every((x) => x.path === '/nor/drafts/'), 'still the same start request, no second conversation');
+  assert.match(u.url(), new RegExp('#draft=' + committed), 'draft URL kept');
+  step('Shef: a 500 after the server committed the turn retries the same UUID and draft');
+
+  // Back/forward cache restore of a pending draft: polling resumes and Send is released.
+  const v = await ctx.newPage();
+  await v.addInitScript(() => { window.NOR_POLL_MS = 150; });
+  const vid = uuid();
+  let vgets = 0;
+  await v.route('**/nor/providers/', (rt) => json(rt, 200, { shef: true }));
+  await v.route(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/)?$/, (rt) => {
+    vgets++;
+    const done = vgets >= 6;
+    return json(rt, 200, snap({ id: vid, revision: 1, preview: previewOf(0), state: done ? 'reply' : 'pending', reply_id: done ? uuid() : null, reply: done ? 'Ferdig' : '' }));
+  });
+  await v.goto('/nor/#draft=' + vid);
+  await v.waitForFunction(() => /Shef jobber/.test(document.getElementById('status').innerText));
+  assert.equal(await v.locator('#send').isDisabled(), true);
+  // Leave and come back from the bfcache: pagehide, then pageshow with persisted=true.
+  await v.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+  await v.waitForTimeout(500);
+  const away = vgets;
+  await v.waitForTimeout(500);
+  assert.equal(vgets, away, 'no polling while away');
+  vgets = 0;
+  await v.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  await v.waitForFunction(() => document.querySelectorAll('#history li.shef').length === 1 && !document.getElementById('send').disabled, null, { timeout: 15000 });
+  assert.match(await v.locator('#history li.shef').innerText(), /Ferdig/);
+  step('Shef: restored from the back/forward cache, a pending draft resumes and Send is released');
+  await u.close(); await v.close();
+
   assert.deepEqual(errors, [], 'no page errors');
   console.log('K2 chat E2E OK');
 } catch (e) {

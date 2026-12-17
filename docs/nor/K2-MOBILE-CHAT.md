@@ -42,7 +42,7 @@ two refinement rounds on one draft, a provider failure, a recoverable save failu
 through `/api/recipe/`, opening it in Tandoor, and delayed-response checks that New draft is blocked while a
 turn or save is pending. It then drives Shef against an in-browser mock of the documented snapshot contract:
 pending then reply, two refinements (one with a lost response replayed under the same UUID), a reload mid-turn, one
-save with a lost response, the native recipe link, and polling stopping. Page unit tests are in `recipes/plugins/nor_kitchen/tests.py` (`ChatPageTests`).
+save with a lost response, the native recipe link, and polling stopping. Any 5xx on a Shef send keeps the request UUID and draft and replays them (the server may have committed the turn before the 500); a back/forward-cache restore (`pageshow` persisted) reloads the selected draft and resumes polling. Page unit tests are in `recipes/plugins/nor_kitchen/tests.py` (`ChatPageTests`).
 Locally: `K2_PLAYWRIGHT_DIR=<dir with node_modules/playwright> K1_PG_BINDIR=<pg bin> TMPDIR=<disk> scripts/nor/k2-chat-drill`
 (needs node 22+ and yarn or corepack; the plugin is taken from the committed HEAD, so commit first).
 
