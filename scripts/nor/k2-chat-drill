@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # NORA-12: run the mobile chat against the pinned Tandoor image with a scripted model.
-# Needs a `playwright` package resolvable from K2_PLAYWRIGHT_DIR (default: this repo)
+# Needs K2_PLAYWRIGHT_DIR: a directory whose node_modules contains `playwright`,
 # and a Chromium it can start. Set K1_PG_BINDIR if pg_config is not on PATH.
 # Optional K2_IMAGE_ROOTFS=<extracted pinned image rootfs> replaces the crane download.
 # Optional K2_SHOTS=<dir> saves phone screenshots.
@@ -73,6 +73,9 @@ done
 
 shots=${K2_SHOTS:-}
 if [[ -n $shots ]]; then mkdir -p "$shots"; fi
-cd "${K2_PLAYWRIGHT_DIR:-$repo}"
+# ES modules resolve packages from the script's directory, so run a copy beside node_modules.
+mkdir "$scratch/e2e"
+ln -s "$(realpath "${K2_PLAYWRIGHT_DIR:?Set K2_PLAYWRIGHT_DIR to a directory with node_modules/playwright}")/node_modules" "$scratch/e2e/node_modules"
+cp "$repo/tests/nor/k2-chat-e2e.mjs" "$scratch/e2e/"
 K2_URL="http://127.0.0.1:$K2_PORT" K2_PASSWORD_FILE="$scratch/password" \
-    node "$repo/tests/nor/k2-chat-e2e.mjs" ${shots:+"$shots"}
+    node "$scratch/e2e/k2-chat-e2e.mjs" ${shots:+"$shots"}
