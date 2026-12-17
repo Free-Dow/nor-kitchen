@@ -1,0 +1,32 @@
+name: NOR Kitchen K1 recovery
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install crane
+        run: |
+          set -o pipefail
+          curl -fsSL https://github.com/google/go-containerregistry/releases/download/v0.20.6/go-containerregistry_Linux_x86_64.tar.gz |
+            tar -xz -C "$RUNNER_TEMP" crane
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Install PostgreSQL utilities
+        run: sudo apt-get update && sudo apt-get install -y postgresql-16
+      - name: Check and run the recovery drill
+        env:
+          K1_PG_BINDIR: /usr/lib/postgresql/16/bin
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          for script in scripts/nor/k1-{prepare,start,db,drill}; do bash -n "$script"; done
+          python3 -m py_compile scripts/nor/k1-smoke.py
+          scripts/nor/k1-drill
