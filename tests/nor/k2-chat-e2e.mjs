@@ -333,7 +333,7 @@ try {
   await r.addInitScript(() => { window.NOR_POLL_MS = 150; });
   let rgets = 0;
   await r.route('**/nor/providers/', (rt) => json(rt, 200, { shef: true }));
-  await r.route(/\/nor\/drafts\/[0-9a-f-]{36}\/$/, (rt) => { rgets++; return json(rt, 200, { id: 'x', revision: 1, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: uuid(), state: 'pending', reply_id: null, reviewed_reply_id: null, reply: '', error: null, can_abandon: false, recipe_url: null }); });
+  await r.route(/\/nor\/drafts\/[0-9a-f-]{36}\/$/, (rt) => { rgets++; return json(rt, 200, { id: new URL(rt.request().url()).pathname.split('/')[3], revision: 1, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: uuid(), state: 'pending', reply_id: null, reviewed_reply_id: null, reply: '', error: null, can_abandon: false, recipe_url: null }); });
   await r.route(/\/nor\/drafts\/$/, (rt) => json(rt, 201, { id: JSON.parse(rt.request().postData()).request_id, revision: 1, preview: previewOf(0), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: JSON.parse(rt.request().postData()).request_id, state: 'pending', reply_id: null, reviewed_reply_id: null, reply: '', error: null, can_abandon: false, recipe_url: null }));
   await r.goto('/nor/');
   await r.waitForFunction(() => document.getElementById('provider').options.length > 1);
