@@ -25,7 +25,7 @@
   ol.instructions li { margin-bottom: .5rem; }
   .questions { background: var(--bg-note); border-left: 4px solid #ffb300; padding: .6rem .8rem; border-radius: .3rem; }
   .questions ul { margin: .3rem 0 0; padding-left: 1.2rem; }
-  .status { padding: .6rem .8rem; border-radius: .4rem; margin-bottom: .8rem; }
+  .status { scroll-margin-top: 4rem; padding: .6rem .8rem; border-radius: .4rem; margin-bottom: .8rem; }
   .status.error { background: #d32f2f22; border-left: 4px solid #d32f2f; }
   .status.info { background: #1976d222; border-left: 4px solid #1976d2; }
   .status.ok { background: #2e7d3222; border-left: 4px solid #2e7d32; }
@@ -118,6 +118,7 @@
     box.appendChild(el('span', text));
     (extra || []).forEach(function (line) { box.appendChild(el('div', line)); });
     box.hidden = false;
+    box.scrollIntoView({ block: 'nearest' });
   }
 
   function flatten(details) {
@@ -235,6 +236,7 @@
     a.id = 'open-recipe';
     box.appendChild(a);
     box.hidden = false;
+    box.scrollIntoView({ block: 'nearest' });
   }
 
   function addHistory(role, text) {

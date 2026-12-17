@@ -335,3 +335,29 @@ class ConcurrentRecipeDraftSaveTests(TransactionTestCase):
         self.assertCountEqual([first[0], second[0]], [200, 201])
         self.assertEqual(first[1], second[1])
         self.assertEqual(Recipe._base_manager.count(), 1)
+
+
+class ChatPageTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = get_user_model().objects.create_user('page-cook')
+        space = Space.objects.create(name='Page kitchen', created_by=cls.user)
+        UserSpace.objects.create(user=cls.user, space=space, active=True).groups.add(
+            Group.objects.get_or_create(name='user')[0],
+        )
+
+    def test_anonymous_user_is_sent_to_login(self):
+        response = self.client.get(reverse('nor_kitchen:index'))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('login', response['Location'])
+
+    def test_signed_in_user_gets_phone_chat_page_and_csrf_cookie(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse('nor_kitchen:index'))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('csrftoken', response.cookies)
+        self.assertIn('no-store', response['Cache-Control'])
+        html = response.content.decode()
+        self.assertIn('width=device-width', html)
+        self.assertIn('/nor/drafts/', html)
+        self.assertNotIn('api_key', html)
