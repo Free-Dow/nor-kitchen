@@ -10,7 +10,11 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.core.management import call_command
+from django.conf import settings
+from django.contrib.staticfiles.handlers import StaticFilesHandler
+from django.core.servers.basehttp import run
+from django.core.wsgi import get_wsgi_application
+from django.views.static import serve
 from django_scopes import scopes_disabled
 from litellm import ModelResponse
 
@@ -55,6 +59,12 @@ def scripted(**kwargs):
     )
 
 
+class RootStaticHandler(StaticFilesHandler):
+    # nginx serves the collected, hashed files in the real image; do the same here.
+    def serve(self, request):
+        return serve(request, self.file_path(request.path), document_root=settings.STATIC_ROOT)
+
+
 with patch('recipes.plugins.nor_kitchen.provider.completion', side_effect=scripted):
     print('K2 scripted-model server ready', flush=True)
-    call_command('runserver', f'127.0.0.1:{PORT}', use_reloader=False, insecure_serving=True, verbosity=0)
+    run('127.0.0.1', int(PORT), RootStaticHandler(get_wsgi_application()), threading=True)
