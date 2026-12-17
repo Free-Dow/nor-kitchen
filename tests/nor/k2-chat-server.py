@@ -57,4 +57,4 @@ def scripted(**kwargs):
 
 with patch('recipes.plugins.nor_kitchen.provider.completion', side_effect=scripted):
     print('K2 scripted-model server ready', flush=True)
-    call_command('runserver', f'127.0.0.1:{PORT}', use_reloader=False, verbosity=0)
+    call_command('runserver', f'127.0.0.1:{PORT}', use_reloader=False, insecure_serving=True, verbosity=0)
