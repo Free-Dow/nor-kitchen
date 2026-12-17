@@ -47,7 +47,7 @@
 <header>
   <a href="/" id="back" aria-label="Tandoor">&larr;</a>
   <h1>Oppskriftschat</h1>
-  <a href="#" id="new-draft" hidden>Ny</a>
+  <button type="button" id="new-draft" class="secondary" style="flex: none; min-height: 2.4rem" hidden>Ny</button>
 </header>
 <main>
   <div id="status" role="status" aria-live="polite" hidden></div>
@@ -177,6 +177,7 @@
   function setBusy(b) {
     state.busy = b;
     $('send').disabled = b;
+    $('new-draft').disabled = b;   // New must not race a pending turn, save or restore
     $('save').disabled = b || !canSave();
     $('send').textContent = b ? 'Venter …' : 'Send';
   }
@@ -324,6 +325,7 @@
   $('save').addEventListener('click', save);
   $('new-draft').addEventListener('click', function (e) {
     e.preventDefault();
+    if (state.busy) return;
     state = { id: null, revision: null, preview: null, questions: [], savedId: null, busy: false, pendingMessage: null };
     $('history').textContent = ''; $('intro').hidden = false; status(null);
     history.replaceState(null, '', location.pathname);
@@ -332,7 +334,7 @@
 
   loadProviders();
   var m = location.hash.match(/^#draft=([0-9a-f-]{36})$/);
-  if (m) load(m[1]);
+  if (m) { setBusy(true); load(m[1]).then(function () { setBusy(false); }); }
 })();
 </script>
 </body>

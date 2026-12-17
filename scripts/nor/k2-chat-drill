@@ -50,6 +50,10 @@ else
 fi
 git -C "$repo" archive HEAD recipes/plugins/nor_kitchen |
     tar -xf - -C "$scratch/app/rootfs/opt/recipes"
+# Serve the frontend built from this checkout so the menu entry is the one that ships.
+"$scripts/k2-build-frontend" >"$scratch/frontend.log" 2>&1 || { tail -n 30 "$scratch/frontend.log" >&2; exit 1; }
+rm -rf -- "$scratch/app/rootfs/opt/recipes/cookbook/static/vue3"
+cp -a "$repo/cookbook/static/vue3" "$scratch/app/rootfs/opt/recipes/cookbook/static/vue3"
 printf 'nor_k1_k2\n' > "$scratch/app/state/postgres-db"
 cp "$scratch/postgres-password" "$scratch/app/state/"
 PGPASSWORD=$(cat "$scratch/postgres-password") createdb -w -h 127.0.0.1 -p "$K1_PGPORT" -U nor_k1 nor_k1_k2

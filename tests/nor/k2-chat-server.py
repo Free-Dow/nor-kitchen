@@ -25,7 +25,7 @@ PASSWORD = open(os.environ['K2_PASSWORD_FILE']).read().strip()
 
 with scopes_disabled():
     user = get_user_model().objects.create_user('k2-cook', password=PASSWORD)
-    space = Space.objects.create(name='K2 kitchen', created_by=user)
+    space = Space.objects.create(name='K2 kitchen', created_by=user, household_setup_completed=True)
     membership = UserSpace.objects.create(user=user, space=space, active=True)
     membership.groups.add(Group.objects.get_or_create(name='user')[0])
     AiProvider.objects.create(name='Scripted model', space=space, api_key='not-a-key', model_name='openai/gpt-4o')

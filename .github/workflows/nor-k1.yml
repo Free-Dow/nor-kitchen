@@ -42,6 +42,11 @@ jobs:
           curl -fsSL https://github.com/google/go-containerregistry/releases/download/v0.20.6/go-containerregistry_Linux_x86_64.tar.gz |
             tar -xz -C "$RUNNER_TEMP" crane
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: yarn
+          cache-dependency-path: vue3/yarn.lock
       - name: Install PostgreSQL utilities and Playwright
         run: |
           sudo apt-get update && sudo apt-get install -y postgresql-16
@@ -55,4 +60,5 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bash -n scripts/nor/k2-chat-drill
+          bash -n scripts/nor/k2-build-frontend
           scripts/nor/k2-chat-drill
