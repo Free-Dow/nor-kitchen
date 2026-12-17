@@ -2,19 +2,22 @@ import json
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import RequestDataTooBig
+from django.db import transaction
 from django.db.models import Q
 from django.http import JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
+from rest_framework.exceptions import ValidationError
 
 from cookbook.helper.ai_helper import can_perform_ai_request
 from cookbook.helper.permission_helper import has_group_permission
-from cookbook.models import AiProvider
+from cookbook.models import AiProvider, Recipe
 
 from .models import RecipeDraft
 from .provider import DraftProviderError, refine_preview
-from .serializers import TurnSerializer
+from .save import create_native_recipe
+from .serializers import SaveSerializer, TurnSerializer
 
 
 def error(code, status):
@@ -27,7 +30,22 @@ def draft_response(draft, status=200):
         'revision': draft.revision,
         'preview': draft.preview,
         'questions': draft.questions,
+        'saved_recipe_id': draft.saved_recipe_id,
     }, status=status)
+
+
+def read_json(request):
+    if request.content_type != 'application/json':
+        return None, error('json_required', 415)
+    try:
+        body = request.body
+        if len(body) > 65536:
+            return None, error('request_too_large', 413)
+        return json.loads(body), None
+    except RequestDataTooBig:
+        return None, error('request_too_large', 413)
+    except (ValueError, RecursionError):
+        return None, error('invalid_json', 400)
 
 
 @never_cache
@@ -48,18 +66,12 @@ def recipe_draft(request, draft_id=None):
             return error('draft_not_found', 404)
         if request.method == 'GET':
             return draft_response(draft)
+        if draft.saved_recipe_id is not None:
+            return error('draft_saved', 409)
 
-    if request.content_type != 'application/json':
-        return error('json_required', 415)
-    try:
-        body = request.body
-        if len(body) > 65536:
-            return error('request_too_large', 413)
-        data = json.loads(body)
-    except RequestDataTooBig:
-        return error('request_too_large', 413)
-    except (ValueError, RecursionError):
-        return error('invalid_json', 400)
+    data, failure = read_json(request)
+    if failure is not None:
+        return failure
 
     turn = TurnSerializer(data=data)
     if not turn.is_valid():
@@ -88,9 +100,47 @@ def recipe_draft(request, draft_id=None):
         draft = drafts.create(owner=request.user, space=request.space, **result)
         return draft_response(draft, status=201)
 
-    if not drafts.filter(pk=draft.pk, revision=revision).update(revision=revision + 1, **result):
+    if not drafts.filter(pk=draft.pk, revision=revision, saved_recipe_id__isnull=True).update(revision=revision + 1, **result):
         return error('draft_changed', 409)
     draft.revision = revision + 1
     draft.preview = result['preview']
     draft.questions = result['questions']
     return draft_response(draft)
+
+
+@never_cache
+@login_required
+@csrf_protect
+@require_http_methods(['POST'])
+def save_recipe_draft(request, draft_id):
+    if not getattr(request, 'space', None) or not has_group_permission(request, ('user',), no_cache=True):
+        return error('space_access_required', 403)
+
+    data, failure = read_json(request)
+    if failure is not None:
+        return failure
+    save = SaveSerializer(data=data)
+    if not save.is_valid():
+        return error('invalid_save', 400)
+
+    try:
+        with transaction.atomic():
+            draft = RecipeDraft.objects.select_for_update().filter(
+                pk=draft_id, owner=request.user, space=request.space,
+            ).first()
+            if draft is None:
+                return error('draft_not_found', 404)
+            if save.validated_data['revision'] != draft.revision:
+                return error('draft_changed', 409)
+            if draft.saved_recipe_id is not None:
+                if not Recipe.objects.filter(pk=draft.saved_recipe_id, space=request.space).exists():
+                    return error('saved_recipe_missing', 410)
+                return JsonResponse({'recipe_id': draft.saved_recipe_id})
+
+            recipe = create_native_recipe(request, draft)
+            draft.saved_recipe_id = recipe.pk
+            draft.save(update_fields=['saved_recipe_id'])
+    except ValidationError as exc:
+        return JsonResponse({'error': 'invalid_draft', 'details': exc.detail}, status=400)
+
+    return JsonResponse({'recipe_id': recipe.pk}, status=201)

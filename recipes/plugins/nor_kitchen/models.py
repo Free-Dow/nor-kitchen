@@ -11,3 +11,5 @@ class RecipeDraft(models.Model):
     revision = models.PositiveIntegerField(default=1)
     preview = models.JSONField()
     questions = models.JSONField(default=list)
+    # Retain the save receipt when the native recipe is deleted.
+    saved_recipe_id = models.PositiveBigIntegerField(null=True, editable=False)

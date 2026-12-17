@@ -60,3 +60,7 @@ class TurnSerializer(serializers.Serializer):
     message = serializers.CharField(max_length=8000)
     provider_id = serializers.IntegerField(min_value=1, max_value=2147483647)
     revision = serializers.IntegerField(min_value=1, max_value=2147483646, required=False)
+
+
+class SaveSerializer(serializers.Serializer):
+    revision = serializers.IntegerField(min_value=1, max_value=2147483647)
