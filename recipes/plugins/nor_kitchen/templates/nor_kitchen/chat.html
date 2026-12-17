@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOR Kitchen</title>
+<style>
+  :root { color-scheme: light dark; --accent: #1b5e20; --border: #8886; --bg-note: #ffb30022; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, sans-serif; padding-bottom: 9rem; }
+  header { display: flex; align-items: center; gap: .75rem; padding: .6rem .9rem; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: Canvas; z-index: 2; }
+  header h1 { font-size: 1.1rem; margin: 0; flex: 1; }
+  a { color: var(--accent); }
+  main { padding: .9rem; max-width: 42rem; margin: 0 auto; }
+  section { margin-bottom: 1.2rem; }
+  h2 { font-size: 1rem; margin: 0 0 .4rem; }
+  .card { border: 1px solid var(--border); border-radius: .6rem; padding: .8rem; }
+  .meta { color: GrayText; font-size: .9rem; }
+  ul.ingredients { list-style: none; margin: 0; padding: 0; }
+  ul.ingredients li { padding: .35rem 0; border-bottom: 1px solid var(--border); }
+  ul.ingredients li:last-child { border-bottom: 0; }
+  .amount { font-weight: 600; }
+  .note { color: GrayText; font-size: .9rem; display: block; }
+  ol.instructions { padding-left: 1.3rem; margin: 0; }
+  ol.instructions li { margin-bottom: .5rem; }
+  .questions { background: var(--bg-note); border-left: 4px solid #ffb300; padding: .6rem .8rem; border-radius: .3rem; }
+  .questions ul { margin: .3rem 0 0; padding-left: 1.2rem; }
+  .status { padding: .6rem .8rem; border-radius: .4rem; margin-bottom: .8rem; }
+  .status.error { background: #d32f2f22; border-left: 4px solid #d32f2f; }
+  .status.info { background: #1976d222; border-left: 4px solid #1976d2; }
+  .status.ok { background: #2e7d3222; border-left: 4px solid #2e7d32; }
+  .history { list-style: none; padding: 0; margin: 0 0 1rem; }
+  .history li { margin: .35rem 0; padding: .45rem .7rem; border-radius: .6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .history li.user { background: #1b5e2022; margin-left: 12%; }
+  .composer { position: fixed; left: 0; right: 0; bottom: 0; background: Canvas; border-top: 1px solid var(--border); padding: .6rem .9rem calc(.6rem + env(safe-area-inset-bottom)); z-index: 2; }
+  .composer-inner { max-width: 42rem; margin: 0 auto; display: grid; gap: .5rem; }
+  textarea, select { width: 100%; font: inherit; padding: .55rem; border: 1px solid var(--border); border-radius: .5rem; background: Field; color: FieldText; }
+  textarea { min-height: 3.2rem; resize: vertical; }
+  .row { display: flex; gap: .5rem; }
+  button { font: inherit; min-height: 2.9rem; padding: 0 1rem; border-radius: .5rem; border: 1px solid var(--accent); background: var(--accent); color: #fff; flex: 1; }
+  button.secondary { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/" id="back" aria-label="Tandoor">&larr;</a>
+  <h1>Oppskriftschat</h1>
+  <a href="#" id="new-draft" hidden>Ny</a>
+</header>
+<main>
+  <div id="status" role="status" aria-live="polite" hidden></div>
+  <section id="intro" class="card">
+    <p>Beskriv en oppskrift, så lager jeg et utkast. Svar på spørsmålene eller be om endringer til utkastet er riktig, og lagre det så som en vanlig Tandoor-oppskrift.</p>
+  </section>
+  <ul id="history" class="history" aria-label="Samtale"></ul>
+  <section id="preview" class="card" aria-label="Utkast" hidden>
+    <h2 id="p-title"></h2>
+    <p class="meta" id="p-yield"></p>
+    <div id="p-questions" class="questions" role="group" aria-label="Spørsmål" hidden>
+      <strong>Jeg trenger svar på:</strong>
+      <ul id="p-question-list"></ul>
+    </div>
+    <h2>Ingredienser</h2>
+    <ul id="p-ingredients" class="ingredients"></ul>
+    <h2>Fremgangsmåte</h2>
+    <ol id="p-instructions" class="instructions"></ol>
+    <div id="p-notes-wrap">
+      <h2>Notater</h2>
+      <p id="p-notes" style="white-space: pre-wrap; overflow-wrap: anywhere"></p>
+    </div>
+    <p class="meta" id="p-revision"></p>
+    <div class="row">
+      <button type="button" id="save" disabled>Lagre oppskrift</button>
+    </div>
+    <p id="save-hint" class="meta" hidden>Svar på spørsmålene før du lagrer.</p>
+  </section>
+</main>
+<form class="composer" id="composer">
+  <div class="composer-inner">
+    <select id="provider" aria-label="Modell" hidden></select>
+    <textarea id="message" name="message" rows="2" maxlength="8000" placeholder="Beskriv oppskriften eller be om en endring" aria-label="Melding"></textarea>
+    <div class="row"><button type="submit" id="send">Send</button></div>
+  </div>
+</form>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { id: null, revision: null, preview: null, questions: [], savedId: null, busy: false, pendingMessage: null };
+
+  function cookie(name) {
+    var m = document.cookie.match('(?:^|; )' + name + '=([^;]*)');
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  // Decimal strings from the API, shown with Norwegian decimal commas and no trailing zeros.
+  function fmt(amount) {
+    if (amount === null || amount === undefined || amount === '') return '';
+    var s = String(amount);
+    if (s.indexOf('.') >= 0) s = s.replace(/0+$/, '').replace(/\.$/, '');
+    return s.replace('.', ',');
+  }
+
+  function el(tag, text, cls) {
+    var e = document.createElement(tag);
+    if (text !== undefined && text !== null) e.textContent = text;   // generated text is never HTML
+    if (cls) e.className = cls;
+    return e;
+  }
+
+  function status(kind, text, extra) {
+    var box = $('status');
+    box.textContent = '';
+    if (!kind) { box.hidden = true; box.className = ''; return; }
+    box.className = 'status ' + kind;
+    box.appendChild(el('span', text));
+    (extra || []).forEach(function (line) { box.appendChild(el('div', line)); });
+    box.hidden = false;
+  }
+
+  function flatten(details) {
+    if (details === null || details === undefined) return [];
+    if (typeof details === 'string') return [details];
+    if (Array.isArray(details)) return details.reduce(function (a, d) { return a.concat(flatten(d)); }, []);
+    return Object.keys(details).reduce(function (a, k) {
+      return a.concat(flatten(details[k]).map(function (m) { return /^\d+$/.test(k) || k === 'non_field_errors' ? m : k + ': ' + m; }));
+    }, []);
+  }
+
+  var MESSAGES = {
+    provider_failed: 'Modellen svarte ikke som forventet. Utkastet og meldingen din er beholdt, prøv igjen.',
+    provider_unavailable: 'Modellen er ikke tilgjengelig akkurat nå. Utkastet og meldingen din er beholdt, prøv igjen senere.',
+    draft_changed: 'Utkastet er endret siden du så det. Jeg har lastet det nyeste utkastet. Sjekk det og send meldingen på nytt om du fortsatt vil.',
+    draft_saved: 'Dette utkastet er allerede lagret som en oppskrift. Start et nytt utkast for å lage en ny.',
+    draft_not_found: 'Fant ikke utkastet. Start et nytt utkast.',
+    saved_recipe_missing: 'Oppskriften som ble lagret er slettet. Utkastet er beholdt, men kan ikke lagres på nytt herfra. Start et nytt utkast.',
+    request_too_large: 'Meldingen er for lang. Kort den ned og prøv igjen.',
+    invalid_turn: 'Meldingen kunne ikke sendes. Sjekk at den ikke er tom og prøv igjen.',
+    space_access_required: 'Du har ikke tilgang til å lage oppskrifter i det aktive området.'
+  };
+
+  // Resolves to {status, body}; body is null when the server did not answer with JSON
+  // (for example the login page after the session ended).
+  function call(method, url, payload) {
+    var opts = { method: method, credentials: 'same-origin', headers: { 'Accept': 'application/json' }, redirect: 'manual' };
+    if (payload !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.headers['X-CSRFToken'] = cookie('csrftoken');
+      opts.body = JSON.stringify(payload);
+    }
+    return fetch(url, opts).then(function (r) {
+      if (r.type === 'opaqueredirect' || r.redirected) return { status: 401, body: null };
+      return r.text().then(function (t) {
+        var body = null;
+        try { body = JSON.parse(t); } catch (e) { body = null; }
+        return { status: r.status, body: body };
+      });
+    });
+  }
+
+  function failure(res, fallback) {
+    if (res.body === null) {
+      if (res.status === 401 || res.status === 403) {
+        status('error', 'Innloggingen er utløpt. Logg inn igjen; utkastet er lagret og du kan fortsette etterpå.', []);
+      } else {
+        status('error', fallback, []);
+      }
+      return;
+    }
+    var code = res.body.error;
+    status('error', MESSAGES[code] || fallback, flatten(res.body.details));
+  }
+
+  function setBusy(b) {
+    state.busy = b;
+    $('send').disabled = b;
+    $('save').disabled = b || !canSave();
+    $('send').textContent = b ? 'Venter …' : 'Send';
+  }
+
+  function canSave() {
+    return !!state.preview && state.savedId === null && state.questions.length === 0;
+  }
+
+  function render() {
+    var p = state.preview;
+    $('preview').hidden = !p;
+    $('new-draft').hidden = !state.id;
+    if (!p) return;
+    $('intro').hidden = true;
+    $('p-title').textContent = p.title || 'Uten tittel';
+    var y = fmt(p.yield_amount);
+    $('p-yield').textContent = y ? 'Gir ' + y + (p.yield_unit ? ' ' + p.yield_unit : '') : 'Utbytte: ikke oppgitt' + (p.yield_unit ? ' (' + p.yield_unit + ')' : '');
+
+    var qs = state.questions;
+    $('p-questions').hidden = qs.length === 0;
+    var ql = $('p-question-list'); ql.textContent = '';
+    qs.forEach(function (q) { ql.appendChild(el('li', q)); });
+
+    var ul = $('p-ingredients'); ul.textContent = '';
+    if (!p.ingredients.length) ul.appendChild(el('li', 'Ingen ingredienser ennå.', 'meta'));
+    p.ingredients.forEach(function (ing) {
+      var li = el('li');
+      var amt = ing.amount !== null && ing.amount !== undefined ? fmt(ing.amount) : (ing.amount_text || '');
+      var lead = [amt, ing.unit].filter(Boolean).join(' ');
+      if (lead) li.appendChild(el('span', lead + ' ', 'amount'));
+      else li.appendChild(el('span', 'mengde mangler ', 'meta'));
+      li.appendChild(el('span', ing.name));
+      if (ing.note) li.appendChild(el('span', ing.note, 'note'));
+      ul.appendChild(li);
+    });
+
+    var ol = $('p-instructions'); ol.textContent = '';
+    p.instructions.forEach(function (step) { ol.appendChild(el('li', step)); });
+    if (!p.instructions.length) ol.appendChild(el('li', 'Ingen trinn ennå.', 'meta'));
+
+    $('p-notes-wrap').hidden = !p.notes;
+    $('p-notes').textContent = p.notes || '';
+    $('p-revision').textContent = 'Utkast, versjon ' + state.revision;
+    $('save-hint').hidden = !(state.questions.length && state.savedId === null);
+    $('save').hidden = state.savedId !== null;
+    $('save').disabled = state.busy || !canSave();
+    if (state.savedId !== null) showSaved();
+  }
+
+  function showSaved() {
+    var box = $('status');
+    box.className = 'status ok';
+    box.textContent = '';
+    box.appendChild(el('span', 'Oppskriften er lagret. '));
+    var a = el('a', 'Åpne oppskriften');
+    a.href = '/recipe/' + encodeURIComponent(state.savedId);
+    a.id = 'open-recipe';
+    box.appendChild(a);
+    box.hidden = false;
+  }
+
+  function addHistory(role, text) {
+    $('history').appendChild(el('li', text, role));
+  }
+
+  function apply(body) {
+    state.id = body.id; state.revision = body.revision; state.preview = body.preview;
+    state.questions = body.questions || []; state.savedId = body.saved_recipe_id;
+    history.replaceState(null, '', '#draft=' + body.id);
+    render();
+  }
+
+  function send(ev) {
+    ev.preventDefault();
+    if (state.busy) return;   // ignore double taps while a turn is running
+    var msg = $('message').value.trim();
+    if (!msg) { status('error', 'Skriv en melding først.', []); return; }
+    var providerId = parseInt($('provider').value, 10);
+    if (!providerId) { status('error', 'Ingen AI-leverandør er satt opp i dette området. Be en administrator legge til en i Tandoor.', []); return; }
+    status(null);
+    setBusy(true);
+    var payload = { message: msg, provider_id: providerId };
+    var url = '/nor/drafts/';
+    if (state.id) { url += state.id + '/'; payload.revision = state.revision; }
+    call('POST', url, payload).then(function (res) {
+      if (res.status === 200 || res.status === 201) {
+        addHistory('user', msg);
+        $('message').value = '';
+        apply(res.body);
+        if (!res.body.questions.length) status('info', 'Utkastet er oppdatert. Sjekk det og lagre når det er riktig.', []);
+      } else {
+        // Keep the typed message so nothing is lost; reload the draft when it changed under us.
+        failure(res, 'Kunne ikke sende meldingen. Meldingen din er beholdt, prøv igjen.');
+        if (res.body && res.body.error === 'draft_changed' && state.id) return load(state.id, true);
+      }
+    }, function () {
+      status('error', 'Ingen forbindelse. Meldingen din er beholdt, prøv igjen.', []);
+    }).then(function () { setBusy(false); });
+  }
+
+  function save() {
+    if (state.busy || !canSave()) return;
+    setBusy(true);
+    status(null);
+    call('POST', '/nor/drafts/' + state.id + '/save/', { revision: state.revision }).then(function (res) {
+      if ((res.status === 200 || res.status === 201) && res.body && res.body.recipe_id) {
+        state.savedId = res.body.recipe_id;
+        render();
+      } else {
+        failure(res, 'Kunne ikke lagre. Utkastet er beholdt, prøv igjen.');
+        if (res.body && res.body.error === 'draft_changed') return load(state.id, true, true);
+      }
+    }, function () {
+      status('error', 'Ingen forbindelse. Utkastet er beholdt; trykk Lagre for å prøve igjen.', []);
+    }).then(function () { setBusy(false); });
+  }
+
+  function load(id, keepStatus) {
+    return call('GET', '/nor/drafts/' + id + '/').then(function (res) {
+      if (res.status === 200 && res.body) {
+        apply(res.body);
+      } else if (!keepStatus) {
+        failure(res, 'Kunne ikke laste utkastet.');
+      }
+    }, function () { if (!keepStatus) status('error', 'Ingen forbindelse.', []); });
+  }
+
+  function loadProviders() {
+    return call('GET', '/api/ai-provider/').then(function (res) {
+      var list = res.body && (res.body.results || res.body);
+      var sel = $('provider');
+      sel.textContent = '';
+      (Array.isArray(list) ? list : []).forEach(function (p) {
+        var o = el('option', p.name); o.value = p.id; sel.appendChild(o);
+      });
+      sel.hidden = sel.options.length < 2;
+      if (!sel.options.length) {
+        status('info', 'Ingen AI-leverandør er satt opp i dette området. Be en administrator legge til en i Tandoor.', []);
+      }
+    }, function () {});
+  }
+
+  $('composer').addEventListener('submit', send);
+  $('save').addEventListener('click', save);
+  $('new-draft').addEventListener('click', function (e) {
+    e.preventDefault();
+    state = { id: null, revision: null, preview: null, questions: [], savedId: null, busy: false, pendingMessage: null };
+    $('history').textContent = ''; $('intro').hidden = false; status(null);
+    history.replaceState(null, '', location.pathname);
+    render();
+  });
+
+  loadProviders();
+  var m = location.hash.match(/^#draft=([0-9a-f-]{36})$/);
+  if (m) load(m[1]);
+})();
+</script>
+</body>
+</html>
