@@ -4,6 +4,7 @@
 // Needs the `playwright` package and a Chromium it can start.
 import { chromium, devices } from 'playwright';
 import fs from 'fs';
+import { parseRow } from './k1-row.mjs';
 
 const base = process.env.K1_URL || 'http://127.0.0.1:19429';
 const user = process.env.K1_USER || 'k1-tester';
@@ -69,8 +70,7 @@ async function rowAmount(r) {
   const rows = await p.locator('tr, .v-list-item, .ingredient-row, [class*=ingredient]').allInnerTexts();
   const hit = rows.map((x) => x.replace(/\s+/g, ' ').trim()).filter((x) => x.toLowerCase().includes(r.food) && x.length < 80);
   const txt = hit[hit.length - 1] || '';
-  const m = txt.match(new RegExp(`^(?:.*?\\s)?([0-9]+(?:[.,][0-9]+)?)\\s*${r.unit}\\s+(?:${r.food})`, 'i')) || txt.match(/^([0-9]+(?:[.,][0-9]+)?)\s/);
-  return { txt, amount: m ? parseFloat(m[1].replace(',', '.')) : NaN };
+  return { txt, amount: parseRow(txt, r.unit, r.food) };
 }
 async function apiAmount(id, r) {
   const a = await api(`/api/recipe/${id}/`);

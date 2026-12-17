@@ -29,14 +29,17 @@ UI scales both by the same factor.
 
 Re-run 2026-12-17 after review: the script now asserts the exact amount in the
 ingredient row for the food (row text such as `1.5 kg bein`, parsed as a number,
-not a regex over the whole page, so `2,1 kg` cannot be misread as `1 kg`) and
+not a regex over the whole page). The row must match amount, unit and food
+together (`tests/nor/k1-row.mjs`, no numeric-only fallback), so `1 g bein` and
+`2,1 kg bein` both fail when `1 kg bein` is expected; this is covered by
+`node --test tests/nor/k1-row.test.mjs`) and
 reads the persisted ingredient amount and unit from `/api/recipe/<id>/` at every
 step (base, scaled, after reload, after reset). Phase `verify` before and after
-`sudo systemctl restart nor-k1.service`: 20 of 20 checks passed each time.
+`sudo systemctl restart nor-k1.service`: 20 of 20 checks passed each time (re-run with the strict matcher: 20 of 20 before restart).
 Displayed scaled amounts use a decimal point (`1.5 kg bein`); API amounts stay
 1 kg and 5 kg throughout. Recipes 2 and 3 are left unchanged for NORA-4.
 
-- Stock (scaled row `1.5 kg bein`, API amount 1 kg throughout): base shows 1 kg bein; scaling 2 to 3 liter shows 1,5 kg bein; reload
+- Stock (scaled row `1.5 kg bein`, API amount 1 kg throughout): base shows 1 kg bein; scaling 2 to 3 liter shows `1.5 kg bein` (decimal point in the displayed row); reload
   returns to 1 kg; scaler reset returns to 1 kg; stored servings 2 / "liter".
 - Dinner: base 5 kg kjøtt; 20 to 16 porsjoner shows 4 kg kjøtt; reload and reset
   return to 5 kg; stored servings 20 / "porsjoner".
@@ -70,9 +73,15 @@ Other observations:
 
 ## Phone checklist (to run on a real device)
 
-1. Forward 127.0.0.1:19429 to `kitchen` and sign in as `k1-tester`; note device, browser, locale.
-2. Open recipes 2 and 3. Scale 2 to 3 liter (expect 1,5 kg bein) and reset; 20 to 16 (expect 4 kg kjøtt) and reset.
-3. Reload; confirm 2 liter / 1 kg and 20 porsjoner / 5 kg.
+Status: **pending**. No authorised handset is available to the agent runner;
+the physical-phone result is not recorded. Emulation results above are not a
+substitute.
+
+1. Forward 127.0.0.1:19429 to `kitchen` and sign in as `k1-tester`; record device, browser and locale here.
+2. Manual entry and save (new recipes, or confirm 2 and 3 already exist): "K1 Kraftkjøtt" with 2 and label `liter`, ingredients `1 kg bein` and `2 liter vann`; "K1 Middag" with 20 and label `porsjoner`, ingredients `5 kg kjøtt` and `1 kg løk`. Do not duplicate recipes 2 and 3; they stay for NORA-4.
+3. Open each recipe, reload. Scale 2 to 3 liter: the row shows `1.5 kg bein` (decimal point; typing `1,5` as input is also accepted). Reset: `1 kg bein`. Scale 20 to 16: `4 kg kjøtt`; reset: `5 kg kjøtt`.
+4. Reload and confirm 2 liter / 1 kg and 20 porsjoner / 5 kg.
+5. Coordinated restart (`ssh kitchen sudo systemctl restart nor-k1.service`), sign in again and repeat steps 3 and 4.
 
 ## Reproducing
 
@@ -80,6 +89,7 @@ Other observations:
 K1_PASSWORD_FILE=<private file> node tests/nor/k1-stock-recipes.mjs create report.json
 # after restarting nor-k1.service:
 K1_PASSWORD_FILE=<private file> node tests/nor/k1-stock-recipes.mjs verify report.json
+node --test tests/nor/k1-row.test.mjs   # row matcher self-test, no server needed
 ```
 
 Needs the `playwright` package and a Chromium that can start (system libraries
