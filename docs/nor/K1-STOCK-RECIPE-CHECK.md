@@ -9,6 +9,7 @@ SSH forward in `K1-BASELINE.md`. Account `k1-tester`. Run date 2026-12-17.
 |---|---|
 | Playwright, Chromium headless, Pixel 7 emulation (412x915, touch), locale `nb-NO`, timezone Europe/Oslo | Done, results below |
 | Actual physical phone (device, browser, locale) | **Not done. Blocked: no authorised handset is available to the agent runner** (reported on NORA-3). Thomas or an operator must run the "Phone checklist" below and record device, browser and locale here. |
+| Operator handset evidence (2026-12-17, reported on NORA-3) | **Partial.** iPhone 17 Pro Max, Chrome, English, reached the recipe list over the private HTTPS route (`https://kitchen.northowned.no/`), which showed K1 Kanttilfeller, K1 Kraftkjøtt, K1 Middag and K1 Restore Check. The operator created one recipe by hand, "Test 1", and reported that scaling "seems to work fine". Details and gaps in "Operator handset evidence" below. |
 
 The recipes were saved through the stock Vue UI (edit form, bulk ingredient
 paste, save button) by the Playwright script, not through the API.
@@ -78,10 +79,34 @@ Other observations:
   chat/import flow should offer that whole-unit conversion for confirmation and
   keep decimal ingredient quantities as they are.
 
+## Operator handset evidence (partial)
+
+Source: answers from the handset operator on NORA-3, not measured by the agent.
+
+- Device: iPhone 17 Pro Max. Browser: Chrome. Language: English. Route: private HTTPS, `https://kitchen.northowned.no/`.
+- Recipe list loaded on the handset with the four existing recipes named above.
+- The operator created one recipe by hand, "Test 1", and said scaling seems to work fine. No exact amounts were reported.
+
+Persisted state of "Test 1", read afterwards with the `k1-tester` account through the read-only recipe API (no edits made):
+
+| id | name | servings | yield label | ingredients |
+|---|---|---|---|---|
+| 5 | Test 1 | 2 | (empty) | 2 kg kjøtt |
+
+This is not the specified stock example (2 liter, `1 kg bein`, `2 liter vann`), so it does not by itself confirm the 2 to 3 liter, 1.5 kg bein scaling. It does show that a handset save with a numeric yield and a metric ingredient persisted.
+
+Still unverified from a handset (the checklist below stays open):
+
+- The second manual recipe (20 porsjoner, 5 kg kjøtt, 1 kg løk).
+- Exact amounts for scaling, reset and reload on either recipe (1.5 kg bein, 4 kg kjøtt and the reset values).
+- Repeat after a coordinated `nor-k1.service` restart.
+- Locale: the handset used English, so Norwegian comma-decimal input on the handset is untested; only the Playwright `nb-NO` run covers it.
+
+The separate 20/20 Playwright runs above are emulation and are unchanged. Recipes 2 and 3 were not touched.
+
 ## Phone checklist (to run on a real device)
 
-Status: **pending**. No authorised handset is available to the agent runner;
-the physical-phone result is not recorded. Emulation results above are not a
+Status: **partially done** (see "Operator handset evidence"). The full handset result is not recorded. Emulation results above are not a
 substitute.
 
 1. Forward 127.0.0.1:19429 to `kitchen` and sign in as `k1-tester`; record device, browser and locale here.
