@@ -19,7 +19,7 @@ globally. Each turn sends the latest message and, for an existing draft,
 its previous preview and unanswered questions to the selected provider.
 Limit each message to 8,000 characters.
 
-Every success returns a complete snapshot.
+Every draft read or conversation turn returns a complete snapshot.
 
 ```json
 {
@@ -36,7 +36,8 @@ Every success returns a complete snapshot.
     "instructions": ["Brun beina.", "La småkoke i 2 timer."],
     "notes": "Start med 4 liter vann."
   },
-  "questions": []
+  "questions": [],
+  "saved_recipe_id": null
 }
 ```
 
@@ -56,4 +57,29 @@ draft and let the user decide whether to resubmit their message. On
 draft and message so the user can retry. Standard Django login and CSRF
 responses can be HTML. A retry of the initial POST can create a second
 draft if the original request succeeded and its response was lost.
-Recipe creation is a separate explicit action.
+## Save the reviewed draft
+
+Send `POST /nor/drafts/<id>/save/` with the same session, content type and CSRF
+header. Send `{"revision":2}` using the revision displayed when the user presses
+Save. The server uses that stored preview and performs the save without a model call.
+
+- The first save returns 201 with `{"recipe_id":123}`. A retry with the same
+  revision returns 200 with the same ID, including when two requests arrive together.
+  Open the recipe using Tandoor's existing recipe route. Its details are available at
+  `GET /api/recipe/123/`.
+- If the preview changed, 409 `draft_changed` means the client should load the new
+  preview and get a fresh Save action. A successful save sets `saved_recipe_id`
+  on the draft. Later conversation turns on that draft return 409 `draft_saved`.
+  A retry after the native recipe was deleted returns 410 `saved_recipe_missing`.
+- On 400 `invalid_draft`, show the messages in `details` and let the user refine
+  the same draft. Saving requires a title, ingredients, instructions, a whole
+  positive yield and its label, and resolved questions. Tandoor's validation also
+  limits the yield label to 32 characters, recipe notes to 512, and each
+  ingredient note, including any range text, to 256. For a fractional yield, offer an exact
+  whole-unit equivalent and have the user confirm it in a draft turn, for example
+  `2,5 liter` as `2500 ml`. Decimal ingredient amounts can be saved directly.
+
+The native recipe stores instructions in preview order. Its recipe-wide
+ingredient list is attached to the first step, in preview order. Ranges and
+seasoning quantities appear in ingredient notes and are unscaled. Existing
+foods and units are matched by name or plural name in the active space.
