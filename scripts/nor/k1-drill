@@ -64,11 +64,15 @@ openssl rand -hex 32 > "$scratch/postgres-password"
     -o "-h 127.0.0.1 -p $K1_PGPORT -k $scratch" -w start
 for name in source restore; do
     "$scripts/k1-prepare" "$scratch/$name"
+    git -C "$scripts/../.." archive HEAD recipes/plugins/nor_kitchen |
+        tar -xf - -C "$scratch/$name/rootfs/opt/recipes"
     printf 'nor_k1_%s\n' "$name" > "$scratch/$name/state/postgres-db"
     cp "$scratch/postgres-password" "$scratch/$name/state/"
     PGPASSWORD=$(cat "$scratch/postgres-password") \
         createdb -w -h 127.0.0.1 -p "$K1_PGPORT" -U nor_k1 "nor_k1_$name"
 done
+"$scripts/k1-start" "$scratch/source" 19432 shell --no-imports -c \
+    "$(cat "$scripts/../../tests/nor/check-plugin-startup.py")"
 openssl rand -hex 24 > "$scratch/password"
 start "$scratch/source" 19432
 smoke enroll
