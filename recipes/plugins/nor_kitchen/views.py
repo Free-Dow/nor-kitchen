@@ -1,0 +1,96 @@
+import json
+
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import RequestDataTooBig
+from django.db.models import Q
+from django.http import JsonResponse
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_http_methods
+
+from cookbook.helper.ai_helper import can_perform_ai_request
+from cookbook.helper.permission_helper import has_group_permission
+from cookbook.models import AiProvider
+
+from .models import RecipeDraft
+from .provider import DraftProviderError, refine_preview
+from .serializers import TurnSerializer
+
+
+def error(code, status):
+    return JsonResponse({'error': code}, status=status)
+
+
+def draft_response(draft, status=200):
+    return JsonResponse({
+        'id': draft.pk,
+        'revision': draft.revision,
+        'preview': draft.preview,
+        'questions': draft.questions,
+    }, status=status)
+
+
+@never_cache
+@login_required
+@csrf_protect
+@require_http_methods(['GET', 'POST'])
+def recipe_draft(request, draft_id=None):
+    if request.method == 'GET' and draft_id is None:
+        return error('method_not_allowed', 405)
+    if not getattr(request, 'space', None) or not has_group_permission(request, ('user',), no_cache=True):
+        return error('space_access_required', 403)
+
+    drafts = RecipeDraft.objects.filter(owner=request.user, space=request.space)
+    draft = None
+    if draft_id is not None:
+        draft = drafts.filter(pk=draft_id).first()
+        if draft is None:
+            return error('draft_not_found', 404)
+        if request.method == 'GET':
+            return draft_response(draft)
+
+    if request.content_type != 'application/json':
+        return error('json_required', 415)
+    try:
+        body = request.body
+        if len(body) > 65536:
+            return error('request_too_large', 413)
+        data = json.loads(body)
+    except RequestDataTooBig:
+        return error('request_too_large', 413)
+    except (ValueError, RecursionError):
+        return error('invalid_json', 400)
+
+    turn = TurnSerializer(data=data)
+    if not turn.is_valid():
+        return error('invalid_turn', 400)
+    revision = turn.validated_data.get('revision')
+    if draft is not None and revision is None:
+        return error('revision_required', 400)
+    if draft is None and revision is not None:
+        return error('unexpected_revision', 400)
+    if draft is not None and revision != draft.revision:
+        return error('draft_changed', 409)
+
+    provider = AiProvider.objects.filter(pk=turn.validated_data['provider_id']).filter(
+        Q(space=request.space) | Q(space__isnull=True),
+    ).first()
+    if provider is None or not can_perform_ai_request(request.space):
+        return error('provider_unavailable', 503)
+
+    previous = {'preview': draft.preview, 'questions': draft.questions} if draft else None
+    try:
+        result = refine_preview(request, provider, previous, turn.validated_data['message'])
+    except DraftProviderError:
+        return error('provider_failed', 502)
+
+    if draft is None:
+        draft = drafts.create(owner=request.user, space=request.space, **result)
+        return draft_response(draft, status=201)
+
+    if not drafts.filter(pk=draft.pk, revision=revision).update(revision=revision + 1, **result):
+        return error('draft_changed', 409)
+    draft.revision = revision + 1
+    draft.preview = result['preview']
+    draft.questions = result['questions']
+    return draft_response(draft)
