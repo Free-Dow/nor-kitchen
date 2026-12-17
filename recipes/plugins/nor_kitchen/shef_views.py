@@ -5,8 +5,8 @@ from rest_framework.exceptions import ValidationError
 from .models import RecipeDraft, ShefTurn
 from .paperclip import Paperclip, PaperclipError
 from .save import saveable_preview
-from .serializers import ShefSaveSerializer, ShefTurnSerializer
-from .shef import EMPTY_PREVIEW, current_turn, deliver, poll, snapshot
+from .serializers import ShefAbandonSerializer, ShefSaveSerializer, ShefTurnSerializer
+from .shef import CHAT_ABANDONED, EMPTY_PREVIEW, can_abandon, current_turn, deliver, poll, snapshot
 
 
 def error(code, status):
@@ -92,7 +92,7 @@ def submit_shef_turn(request, draft, data):
                     active = current_turn(draft)
                     if active.kind == 'save' and (draft.saved_recipe_id or not active.reply_id):
                         return error('draft_closed', 409)
-                    if active.reply_id is None:
+                    if active.reply_id is None and active.error != CHAT_ABANDONED:
                         return error('turn_pending', 409)
                     draft.revision = expected_revision
                     draft.save(update_fields=['revision'])
@@ -125,6 +125,8 @@ def submit_shef_save(request, draft, data):
                 if turn.payload['command'] != command:
                     return error('draft_closed', 409)
             else:
+                if turn.error == CHAT_ABANDONED:
+                    return error('invalid_draft', 400)
                 if turn.reply_id is None:
                     return error('turn_pending', 409)
                 if str(turn.reply_id) != reply_id:
@@ -141,3 +143,24 @@ def submit_shef_save(request, draft, data):
         return JsonResponse({'error': 'invalid_draft', 'details': exc.detail}, status=400)
 
     return update_from_shef(client, draft, turn)
+
+
+def abandon_shef_turn(request, draft, data):
+    _, failure = shef_client(request, draft)
+    if failure:
+        return failure
+    serializer = ShefAbandonSerializer(data=data)
+    if not serializer.is_valid():
+        return error('invalid_turn', 400)
+
+    with transaction.atomic():
+        draft = RecipeDraft.objects.select_for_update().get(pk=draft.pk)
+        turn = current_turn(draft)
+        if draft.revision != serializer.validated_data['revision'] or turn.pk != serializer.validated_data['request_id']:
+            return error('draft_changed', 409)
+        if turn.error != CHAT_ABANDONED:
+            if not can_abandon(turn):
+                return error('turn_not_abandonable', 409)
+            turn.error = CHAT_ABANDONED
+            turn.save(update_fields=['error'])
+    return response(draft)

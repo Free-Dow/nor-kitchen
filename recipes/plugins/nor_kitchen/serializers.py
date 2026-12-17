@@ -75,3 +75,7 @@ class ShefTurnSerializer(serializers.Serializer):
 class ShefSaveSerializer(SaveSerializer):
     reply_id = serializers.UUIDField()
     command = serializers.ChoiceField(choices=['save', 'archive'])
+
+
+class ShefAbandonSerializer(SaveSerializer):
+    request_id = serializers.UUIDField()

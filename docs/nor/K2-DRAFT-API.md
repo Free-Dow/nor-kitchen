@@ -95,6 +95,7 @@ older direct draft pins its provider on its first successful follow-up.
 | --- | --- | --- |
 | Start | POST `/nor/drafts/` | `{"provider":"shef","request_id":"<uuid>","message":"…"}` |
 | Continue | POST `/nor/drafts/<id>/` | `{"provider":"shef","request_id":"<uuid>","revision":1,"message":"…"}` |
+| Abandon timed-out chat | POST `/nor/drafts/<id>/` | `{"provider":"shef","action":"abandon","request_id":"<current operation UUID>","revision":2}` |
 | Poll | GET `/nor/drafts/<id>/` | No body |
 | Save | POST `/nor/drafts/<id>/save/` | `{"revision":2,"reply_id":"<uuid>","command":"save"}` (or `"command":"archive"`) |
 
@@ -120,6 +121,7 @@ It includes these additional fields.
 | `reply_id`, `reply` | Accepted comment UUID or null, and plain-text reply or empty string |
 | `reviewed_reply_id` | Original chat reply UUID on a save snapshot, otherwise null |
 | `error` | Stable code or null |
+| `can_abandon` | Whether the current timed-out chat can be abandoned |
 | `recipe_url` | Same-origin Tandoor path or null |
 
 Render only newly observed `reply_id` values in the transcript. During
@@ -132,6 +134,17 @@ start POST with its UUID. When the comment write is uncertain, polling can
 reconcile the original comment even after `delivery_uncertain` or
 `reply_timeout`. Show that status and retain the draft. Never automatically
 send the same intent with a fresh UUID after an uncertain write.
+
+After two minutes without a reply, a chat snapshot exposes
+`can_abandon: true`. Offer an explicit **Abandon turn** action and tell the
+user that Shef may already have received the message. On success, the
+snapshot shows `error: "chat_abandoned"` and retains the revision, preview
+and questions. Stop polling that operation. Tandoor ignores any late reply
+for the abandoned turn. The user can send a new chat turn against the
+returned revision. Enable save again only after a new valid chat reply.
+Repeat the abandon POST with the same body after a lost response. On 409
+`draft_changed` or `turn_not_abandonable`, refresh the snapshot. Save and
+archive operations cannot be abandoned and still require reconciliation.
 
 Only a fresh user action against the displayed revision and chat reply UUID
 should invoke save or archive. Keep those same values if retrying after a

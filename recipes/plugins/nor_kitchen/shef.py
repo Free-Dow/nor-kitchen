@@ -12,6 +12,9 @@ from .paperclip import uuid_value
 from .serializers import DraftResultSerializer
 
 
+CHAT_ABANDONED = 'chat_abandoned'
+
+
 EMPTY_PREVIEW = {
     'title': '', 'yield_amount': None, 'yield_unit': '', 'ingredients': [], 'instructions': [], 'notes': '',
 }
@@ -27,11 +30,20 @@ def recipe_url(draft):
     return None
 
 
+def turn_timed_out(turn):
+    return (turn.reply_id is None and turn.attempted_at is not None
+            and timezone.now() - turn.attempted_at > timedelta(minutes=2))
+
+
+def can_abandon(turn):
+    return turn.kind == 'chat' and not turn.error and turn_timed_out(turn)
+
+
 def snapshot(draft, transport_error=None):
     turn = current_turn(draft)
-    pending = turn.reply_id is None
-    error = transport_error or turn.error or None
-    if pending and turn.attempted_at and timezone.now() - turn.attempted_at > timedelta(minutes=2):
+    pending = turn.reply_id is None and turn.error != CHAT_ABANDONED
+    error = turn.error or transport_error or None
+    if pending and turn_timed_out(turn):
         error = error or ('delivery_uncertain' if turn.comment_id is None else 'reply_timeout')
     url = recipe_url(draft)
     if draft.saved_recipe_id and url is None:
@@ -40,6 +52,7 @@ def snapshot(draft, transport_error=None):
         'provider': 'shef',
         'state': 'error' if error else 'pending' if pending else 'saved' if url else 'reply',
         'operation': turn.kind,
+        'can_abandon': can_abandon(turn),
         'request_id': turn.pk,
         'reply_id': turn.reply_id,
         'reviewed_reply_id': turn.payload.get('reviewed_reply_id'),
@@ -107,13 +120,13 @@ def poll(client, draft):
     if draft.paperclip_issue_id is None:
         return
     turn = current_turn(draft)
-    if turn.reply_id or turn.attempted_at is None:
+    if turn.reply_id or turn.error == CHAT_ABANDONED or turn.attempted_at is None:
         return
     comments = client.comments(draft.paperclip_issue_id)
     with transaction.atomic():
         draft = RecipeDraft.objects.select_for_update().get(pk=draft.pk)
         active = current_turn(draft)
-        if active.pk != turn.pk or active.reply_id:
+        if active.pk != turn.pk or active.reply_id or active.error == CHAT_ABANDONED:
             return
         turn = active
         if turn.comment_id is None:

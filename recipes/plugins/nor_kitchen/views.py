@@ -18,7 +18,7 @@ from .models import RecipeDraft
 from .provider import DraftProviderError, refine_preview
 from .save import create_native_recipe
 from .serializers import SaveSerializer, TurnSerializer
-from .shef_views import read_shef, shef_client, submit_shef_save, submit_shef_turn
+from .shef_views import abandon_shef_turn, read_shef, shef_client, submit_shef_save, submit_shef_turn
 
 
 def error(code, status):
@@ -80,6 +80,10 @@ def recipe_draft(request, draft_id=None):
     selection = data.get('provider')
     if draft and (selection == 'shef') != (draft.provider == 'shef'):
         return error('provider_changed', 409)
+    if data.get('action') == 'abandon':
+        if draft is None or draft.provider != 'shef':
+            return error('invalid_turn', 400)
+        return abandon_shef_turn(request, draft, data)
     if selection == 'shef':
         return submit_shef_turn(request, draft, data)
     if selection not in (None, 'direct'):

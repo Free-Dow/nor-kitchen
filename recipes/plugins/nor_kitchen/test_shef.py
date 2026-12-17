@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -12,6 +13,7 @@ from django.contrib.auth.models import Group
 from django.db import connection, connections
 from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from cookbook.models import Recipe, Space, UserSpace
 
@@ -155,6 +157,65 @@ class ShefTests(TestCase):
         self.assertIsNone(RecipeDraft.objects.get(pk=self.request_id).shef_turns.get().comment_id)
         self.assertEqual(self.start().json()['state'], 'pending')
         self.assertIsNotNone(RecipeDraft.objects.get(pk=self.request_id).shef_turns.get().comment_id)
+        self.assertEqual(len(self.paperclip.posts), 1)
+
+    def test_worker_exit_before_comment_send_can_abandon_chat_and_continue(self):
+        reviewed = self.ready()
+        turn_id = str(uuid4())
+        turn = {'provider': 'shef', 'revision': 1, 'request_id': turn_id, 'message': 'Mer kraft'}
+        abandon = {'provider': 'shef', 'action': 'abandon', 'revision': 2, 'request_id': turn_id}
+        with patch.object(Paperclip, 'post_comment', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.post(self.detail_url, turn)
+
+        claimed = RecipeDraft.objects.get(pk=self.request_id).shef_turns.filter(pk=turn_id)
+        self.assertIsNotNone(claimed.get().attempted_at)
+        self.assertIsNone(claimed.get().comment_id)
+        self.assertEqual(self.post(self.detail_url, abandon).json()['error'], 'turn_not_abandonable')
+
+        claimed.update(attempted_at=timezone.now() - timedelta(minutes=3))
+        self.assertEqual(self.post(self.detail_url, turn).json()['error'], 'delivery_uncertain')
+        self.assertTrue(self.client.get(self.detail_url).json()['can_abandon'])
+        next_turn = {**turn, 'revision': 2, 'request_id': str(uuid4())}
+        self.assertEqual(self.post(self.detail_url, next_turn).json()['error'], 'turn_pending')
+        self.assertEqual(len(self.paperclip.posts), 1)
+
+        abandoned = self.post(self.detail_url, abandon).json()
+        self.assertEqual(abandoned['error'], 'chat_abandoned')
+        self.assertFalse(abandoned['can_abandon'])
+        self.assertEqual(abandoned['preview'], reviewed['preview'])
+        self.assertEqual(abandoned['questions'], reviewed['questions'])
+        self.assertEqual(self.post(self.detail_url, abandon).json(), abandoned)
+        self.assertEqual(self.save(revision=2).json()['error'], 'invalid_draft')
+
+        # A late comment and authenticated reply cannot replace the reviewed preview.
+        self.paperclip.add(self.issue_id, self.config.relay_agent_id, json.dumps({
+            'protocol': 'nor-kitchen-v1', 'kind': 'chat', 'request_id': turn_id, 'message': turn['message'],
+        }, ensure_ascii=False, sort_keys=True))
+        self.reply(request_id=turn_id, preview={**reviewed['preview'], 'title': 'Late'}, questions=[])
+        self.assertEqual(self.client.get(self.detail_url).json(), abandoned)
+
+        continued = self.post(self.detail_url, next_turn).json()
+        self.assertEqual(continued['revision'], 3)
+        self.assertEqual(continued['state'], 'pending')
+        self.assertEqual(continued['preview'], reviewed['preview'])
+        self.assertEqual(self.post(self.detail_url, abandon).json()['error'], 'draft_changed')
+        self.assertEqual(len(self.paperclip.posts), 2)
+
+    def test_worker_exit_before_save_send_keeps_save_locked(self):
+        self.ready()
+        with patch.object(Paperclip, 'post_comment', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.save()
+        saves = RecipeDraft.objects.get(pk=self.request_id).shef_turns.filter(kind='save')
+        saves.update(attempted_at=timezone.now() - timedelta(minutes=3))
+        pending = self.save().json()
+        self.assertEqual(pending['error'], 'delivery_uncertain')
+        self.assertFalse(pending['can_abandon'])
+        self.assertEqual(self.post(self.detail_url, {
+            'provider': 'shef', 'action': 'abandon', 'revision': 1, 'request_id': pending['request_id'],
+        }).json()['error'], 'turn_not_abandonable')
+        self.assertEqual(self.post(self.detail_url, {
+            'provider': 'shef', 'revision': 1, 'request_id': str(uuid4()), 'message': 'Mer kraft',
+        }).json()['error'], 'draft_closed')
         self.assertEqual(len(self.paperclip.posts), 1)
 
     def test_forged_unrelated_and_duplicate_replies(self):
