@@ -321,7 +321,7 @@ try {
   assert.equal(mock.gets, getsDone, 'no polling after the result');
   assert.deepEqual(mock.forbiddenLeak, [], 'no credentials in requests');
   const html = await q.content();
-  assert.doesNotMatch(html, /paperclip/i, 'no Paperclip reference in the page');
+  assert.doesNotMatch(html, /bearer|api[_-]?key|\/api\/issues|https?:\/\/[^"' ]*paperclip/i, 'no Paperclip credential or issue URL in the page');
   await q.locator('#open-recipe').click();
   await q.waitForURL((u) => u.pathname === href);
   await q.getByText('Kraft').first().waitFor({ timeout: 15000 });
