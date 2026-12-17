@@ -6,9 +6,36 @@ The stock Tandoor tag is `2.7.9`, commit
 `scripts/nor/k1-prepare`. Its revision label matches that commit.
 The image supplies the built Vue assets and Python dependencies.
 
-## Private access
+## Phone and HTTPS access
 
-The managed service runs on `kitchen` (CT 3041) and listens on
+Connect the phone to Tailscale and open <https://kitchen.northowned.no/>.
+Use this URL for the browser checks in NORA-3 and the stock kitshn check
+in NORA-4.
+
+- Caddy (CT 4030, `10.1.1.130`) proxies this site to
+  `10.0.30.141:19429` inside the existing `*.northowned.no` block.
+  The block binds to Tailscale at `100.93.57.96` and uses the GoDaddy DNS
+  certificate configuration. The pre-change Caddyfile backup is
+  `/etc/caddy/Caddyfile.bak-20261217-kitchen`.
+- On kitchen (CT 3041), nginx listens on loopback and on
+  `10.0.30.141:19429` for the managed service. The launcher allows
+  `kitchen.northowned.no` in `ALLOWED_HOSTS` and trusts
+  `https://kitchen.northowned.no` in `CSRF_TRUSTED_ORIGINS`. Both host
+  launchers, `k1-start` and `k1-start.pg`, are under
+  `/home/agent/nor-k1/bin`. Their backups use the suffix `.bak-20261217`.
+- On kitchen, `/etc/nftables.d/nor-k1.nft` is included by
+  `/etc/nftables.conf`. It permits TCP 19429 from loopback and Caddy
+  (`10.1.1.130`) and drops other traffic to that port. The pre-change
+  firewall backup is `/etc/nftables.conf.bak-20261217`.
+
+Thomas's operator verified that the login page loaded and its form POST
+passed CSRF validation over Tailscale on December 17, 2026. Port 19429
+and Caddy's LAN address were unreachable from 3030. Route Caddy and
+firewall changes through Thomas.
+
+## SSH access
+
+The managed service runs on `kitchen` (CT 3041) and also listens on
 `127.0.0.1:19429`. On an authorized test device with SSH access to
 `kitchen`, forward a local loopback port and open
 `http://127.0.0.1:19429/` in the browser or kitshn.
@@ -16,10 +43,6 @@ The managed service runs on `kitchen` (CT 3041) and listens on
 ```bash
 ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:19429:127.0.0.1:19429 kitchen
 ```
-
-On a phone, use an SSH client capable of local forwarding and leave the
-forward active while testing. Device access and stock kitshn are checked in
-NORA-3 and NORA-4.
 
 For an authorized operator, the disposable account's password is held in a
 mode-0600 file at `/home/agent/nor-k1/test-password`. Copy the file over SSH
@@ -38,11 +61,12 @@ connection. Existing databases and roles on 3020 were untouched.
 
 ## Prepare and start
 
-Use Linux amd64, Bash, GNU tar, util-linux, OpenSSL, curl, Python 3, PostgreSQL client tools, and
-`crane` v0.20.6 on PATH. The runner and `kitchen` must allow unprivileged
-user and mount namespaces. The launcher uses a private PID and mount namespace,
-runs as the invoking host user, and binds nginx to loopback. It configures
-the packaged nginx at runtime. Tandoor and its REST API are stock.
+Use Linux amd64, Bash, GNU tar, util-linux, iproute2, OpenSSL, curl,
+Python 3, PostgreSQL client tools, and `crane` v0.20.6 on PATH. The runner
+and `kitchen` must allow unprivileged user and mount namespaces. The launcher
+uses private PID and mount namespaces and runs as the invoking host user.
+It configures the packaged nginx at runtime and binds local drills and
+disposable restores to loopback. Tandoor and its REST API are stock.
 
 For the local startup, restart, and restore drill, run
 `TMPDIR=/home/paperclip/agent-tmp scripts/nor/k1-drill`. It creates a unique
