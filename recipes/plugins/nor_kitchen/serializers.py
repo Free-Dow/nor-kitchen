@@ -43,14 +43,16 @@ class DraftResultSerializer(serializers.Serializer):
     questions = serializers.ListField(child=serializers.CharField(max_length=500), max_length=100)
 
     def validate(self, attrs):
-        # Supply focused questions if the provider returned an incomplete draft without any.
-        if not attrs['questions']:
-            preview = attrs['preview']
-            if preview['yield_amount'] is None or not preview['yield_unit']:
-                attrs['questions'].append(_('How much does the finished recipe make, and in what unit?'))
-            for ingredient in preview['ingredients']:
-                if ingredient['amount'] is None and not ingredient['amount_text']:
-                    attrs['questions'].append(_('How much %(ingredient)s do you use?') % {'ingredient': ingredient['name']})
+        preview = attrs['preview']
+        required_questions = []
+        if preview['yield_amount'] is None or not preview['yield_unit']:
+            required_questions.append(_('How much does the finished recipe make, and in what unit?'))
+        for ingredient in preview['ingredients']:
+            if ingredient['amount'] is None and not ingredient['amount_text']:
+                required_questions.append(_('How much %(ingredient)s do you use?') % {'ingredient': ingredient['name']})
+
+        questions = attrs['questions']
+        questions.extend(question for question in dict.fromkeys(required_questions) if question not in questions)
         return attrs
 
 

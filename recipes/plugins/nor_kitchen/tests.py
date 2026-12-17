@@ -37,7 +37,7 @@ class RecipeDraftTests(TestCase):
         self.addCleanup(patcher.stop)
         self.completion = patcher.start()
 
-    def set_provider_result(self, yield_amount=None):
+    def set_provider_result(self, yield_amount=None, questions=None):
         result = {
             'preview': {
                 'title': 'Kraft',
@@ -51,10 +51,12 @@ class RecipeDraftTests(TestCase):
                 'instructions': ['Brun beina.', 'La småkoke i 2 timer.'],
                 'notes': 'Start med 4 liter vann.',
             },
-            'questions': ['Hvor mye løk?', 'Hvor mange liter ferdig kraft?'],
+            'questions': ['How much løk do you use?', 'How much does the finished recipe make, and in what unit?'],
         }
         if yield_amount is not None:
-            result['questions'] = ['Hvor mye løk?']
+            result['questions'] = ['How much løk do you use?']
+        if questions is not None:
+            result['questions'] = questions
         self.completion.return_value = ModelResponse(
             model='gpt-4o',
             choices=[{'index': 0, 'message': {'role': 'assistant', 'content': json.dumps(result)}}],
@@ -88,7 +90,7 @@ class RecipeDraftTests(TestCase):
         self.assertEqual(revised['preview']['ingredients'], initial['preview']['ingredients'])
         self.assertEqual(revised['preview']['instructions'], ['Brun beina.', 'La småkoke i 2 timer.'])
         self.assertEqual(revised['preview']['notes'], 'Start med 4 liter vann.')
-        self.assertEqual(revised['questions'], ['Hvor mye løk?'])
+        self.assertEqual(revised['questions'], ['How much løk do you use?'])
         call = self.completion.call_args.kwargs
         self.assertEqual(call['api_key'], 'test-secret')
         self.assertEqual(json.loads(call['messages'][1]['content'])['previous']['preview'], initial['preview'])
@@ -97,6 +99,20 @@ class RecipeDraftTests(TestCase):
         self.assertEqual(RecipeDraft.objects.count(), 1)
         self.assertFalse(Recipe._base_manager.exists())
         self.assertEqual(AiLog.objects.filter(function="NOR_RECIPE_DRAFT", space=self.space).count(), 2)
+
+    def test_partial_provider_questions_cover_each_missing_amount(self):
+        yield_question = 'How much does the finished recipe make, and in what unit?'
+        onion_question = 'How much løk do you use?'
+        for supplied, missing in [(onion_question, yield_question), (yield_question, onion_question)]:
+            with self.subTest(supplied=supplied):
+                self.set_provider_result(questions=[supplied])
+                response = self.turn(self.drafts_url, 'Kraft med bein, løk og salt etter smak.')
+                self.assertEqual(response.status_code, 201, response.content)
+                draft = response.json()
+                self.assertEqual(draft['questions'], [supplied, missing])
+                self.assertEqual(
+                    [ingredient['amount_text'] for ingredient in draft['preview']['ingredients']], ['1–2', 'etter smak', ''],
+                )
 
     def test_draft_is_private_to_owner_and_active_space(self):
         _, url = self.start_draft()
