@@ -20,8 +20,8 @@ const rec = (name, ok, detail = '') => {
 };
 
 const RECIPES = [
-  { name: 'K1 Kraftkjøtt', servings: '2', text: 'liter', bulk: '1 kg bein\n2 liter vann', scaleTo: 3, scaled: /1[.,]5\s*kg\s*bein/i, base: /(^|\D)1\s*kg\s*bein/i },
-  { name: 'K1 Middag', servings: '20', text: 'porsjoner', bulk: '5 kg kjøtt\n1 kg løk', scaleTo: 16, scaled: /(^|\D)4\s*kg\s*kjøtt/i, base: /(^|\D)5\s*kg\s*kjøtt/i },
+  { name: 'K1 Kraftkjøtt', servings: '2', text: 'liter', bulk: '1 kg bein\n2 liter vann', scaleTo: 3, food: 'bein', unit: 'kg', baseAmt: 1, scaledAmt: 1.5 },
+  { name: 'K1 Middag', servings: '20', text: 'porsjoner', bulk: '5 kg kjøtt\n1 kg løk', scaleTo: 16, food: 'kjøtt', unit: 'kg', baseAmt: 5, scaledAmt: 4 },
 ];
 const EDGE = { name: 'K1 Kanttilfeller', servings: '2,5', text: 'liter', bulk: '1,5 kg bein\n2.5 dl vann\nsalt\nen neve persille\nca. 1 ts pepper\n1/2 løk' };
 
@@ -64,12 +64,31 @@ async function find(name) {
 }
 
 async function setNum(input, v) { await input.click(); await p.keyboard.press('Control+A'); await p.keyboard.type(String(v)); await p.keyboard.press('Tab'); }
+// Exact displayed amount in the ingredient row for `food` (not a regex over the whole page).
+async function rowAmount(r) {
+  const rows = await p.locator('tr, .v-list-item, .ingredient-row, [class*=ingredient]').allInnerTexts();
+  const hit = rows.map((x) => x.replace(/\s+/g, ' ').trim()).filter((x) => x.toLowerCase().includes(r.food) && x.length < 80);
+  const txt = hit[hit.length - 1] || '';
+  const m = txt.match(new RegExp(`^(?:.*?\\s)?([0-9]+(?:[.,][0-9]+)?)\\s*${r.unit}\\s+(?:${r.food})`, 'i')) || txt.match(/^([0-9]+(?:[.,][0-9]+)?)\s/);
+  return { txt, amount: m ? parseFloat(m[1].replace(',', '.')) : NaN };
+}
+async function apiAmount(id, r) {
+  const a = await api(`/api/recipe/${id}/`);
+  const ing = a.steps.flatMap((s) => s.ingredients).find((i) => i.food?.name === r.food);
+  return ing ? { amount: Number(ing.amount), unit: ing.unit?.name } : null;
+}
+async function expectRow(r, want, label, id) {
+  const { txt, amount } = await rowAmount(r);
+  rec(label, amount === want, `row="${txt}" shown=${amount} want=${want}`);
+  const a = await apiAmount(id, r);
+  rec(`${label} (API amount unchanged)`, !!a && a.amount === r.baseAmt && a.unit === r.unit, JSON.stringify(a));
+}
 async function bodyText() { return (await p.locator('body').innerText()).replace(/\s+/g, ' '); }
 
 async function scaleCheck(r, id, tag) {
   await p.goto(`/recipe/${id}`); await p.waitForTimeout(2500);
   let t = await bodyText();
-  rec(`${tag} ${r.name}: view shows base quantity`, r.base.test(t), '');
+  await expectRow(r, r.baseAmt, `${tag} ${r.name}: base row`, id);
   rec(`${tag} ${r.name}: servings label "${r.text}" shown`, t.includes(r.text));
   await shot(`${tag}-${id}-base`);
   // open scaling dialog by clicking the servings block
@@ -79,11 +98,11 @@ async function scaleCheck(r, id, tag) {
   await p.locator('.v-dialog button:has(.fa-save), .v-dialog button:has-text("Lagre")').first().click();
   await p.waitForTimeout(800);
   t = await bodyText();
-  rec(`${tag} ${r.name}: scaled to ${r.scaleTo} shows scaled quantity`, r.scaled.test(t));
+  await expectRow(r, r.scaledAmt, `${tag} ${r.name}: scaled row`, id);
   await shot(`${tag}-${id}-scaled`);
   await p.reload(); await p.waitForTimeout(2500);
   t = await bodyText();
-  rec(`${tag} ${r.name}: reload returns to stored base`, r.base.test(t));
+  await expectRow(r, r.baseAmt, `${tag} ${r.name}: row after reload`, id);
   // reset via dialog
   await p.locator(`text=${r.text}`).first().click(); await p.waitForTimeout(800);
   await setNum(p.locator('.v-dialog input').first(), r.scaleTo);
@@ -92,7 +111,7 @@ async function scaleCheck(r, id, tag) {
   await p.locator('.v-dialog button:has-text("Nullstill")').first().click();
   await p.locator('.v-dialog button:has(.fa-save), .v-dialog button:has-text("Lagre")').first().click(); await p.waitForTimeout(800);
   t = await bodyText();
-  rec(`${tag} ${r.name}: reset restores base quantity`, r.base.test(t));
+  await expectRow(r, r.baseAmt, `${tag} ${r.name}: row after reset`, id);
   const apiR = await api(`/api/recipe/${id}/`);
   rec(`${tag} ${r.name}: stored servings=${r.servings}, text="${r.text}" unchanged`, String(apiR.servings) === r.servings && apiR.servings_text === r.text, `servings=${apiR.servings} text=${apiR.servings_text}`);
   const ings = apiR.steps.flatMap((s) => s.ingredients).map((i) => `${i.amount} ${i.unit?.name || ''} ${i.food?.name || ''}`.trim());

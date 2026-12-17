@@ -8,7 +8,7 @@ SSH forward in `K1-BASELINE.md`. Account `k1-tester`. Run date 2026-12-17.
 | Check | Status |
 |---|---|
 | Playwright, Chromium headless, Pixel 7 emulation (412x915, touch), locale `nb-NO`, timezone Europe/Oslo | Done, results below |
-| Actual physical phone (device, browser, locale) | **Not done.** The agent runner has no phone. Thomas or an operator must run the "Phone checklist" below and record device, browser and locale here. |
+| Actual physical phone (device, browser, locale) | **Not done. Blocked: no authorised handset is available to the agent runner** (reported on NORA-3). Thomas or an operator must run the "Phone checklist" below and record device, browser and locale here. |
 
 The recipes were saved through the stock Vue UI (edit form, bulk ingredient
 paste, save button) by the Playwright script, not through the API.
@@ -27,10 +27,16 @@ UI scales both by the same factor.
 
 ## Results (Playwright, `tests/nor/k1-stock-recipes.mjs`)
 
-Before restart (`create`) and after `sudo systemctl restart nor-k1.service`
-(`verify`), all 12 checks passed in each phase:
+Re-run 2026-12-17 after review: the script now asserts the exact amount in the
+ingredient row for the food (row text such as `1.5 kg bein`, parsed as a number,
+not a regex over the whole page, so `2,1 kg` cannot be misread as `1 kg`) and
+reads the persisted ingredient amount and unit from `/api/recipe/<id>/` at every
+step (base, scaled, after reload, after reset). Phase `verify` before and after
+`sudo systemctl restart nor-k1.service`: 20 of 20 checks passed each time.
+Displayed scaled amounts use a decimal point (`1.5 kg bein`); API amounts stay
+1 kg and 5 kg throughout. Recipes 2 and 3 are left unchanged for NORA-4.
 
-- Stock: base shows 1 kg bein; scaling 2 to 3 liter shows 1,5 kg bein; reload
+- Stock (scaled row `1.5 kg bein`, API amount 1 kg throughout): base shows 1 kg bein; scaling 2 to 3 liter shows 1,5 kg bein; reload
   returns to 1 kg; scaler reset returns to 1 kg; stored servings 2 / "liter".
 - Dinner: base 5 kg kjøtt; 20 to 16 porsjoner shows 4 kg kjøtt; reload and reset
   return to 5 kg; stored servings 20 / "porsjoner".
@@ -56,9 +62,11 @@ Other observations:
 - `RecipeView.vue` clamps the base servings with `Math.max(servings, 1)` in the
   scale factor, so a yield below 1 would not scale as expected (not
   reproducible while the field is integer-only).
-- Fractional or decimal yields (e.g. 2,5 liter stock) need either an upstream
-  edit (model + migration, to be listed in `UPSTREAM-EDITS.md`) or storing the
-  yield in whole units (e.g. 2500 ml). Needs a decision from Store Høvding.
+- Decision (Store Høvding, review of PR #15): K1 keeps integer yields and the
+  stock scaler and API unchanged. Whole metric units are the exact option for
+  fractional yields: 2,5 liter is entered as `2500` with label `ml`. In K2 the
+  chat/import flow should offer that whole-unit conversion for confirmation and
+  keep decimal ingredient quantities as they are.
 
 ## Phone checklist (to run on a real device)
 
