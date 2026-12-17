@@ -350,6 +350,43 @@ try {
   await r.close();
   step('Shef: polling stops on New draft');
 
+  // Reload with the first draft GET failing: the draft stays selected, sending is blocked, then it recovers.
+  const did = uuid();
+  const snap = (extra) => Object.assign({ id: did, revision: 3, preview: previewOf(2), questions: [], saved_recipe_id: null, provider: 'shef', operation: 'chat', request_id: uuid(), state: 'reply', reply_id: uuid(), reviewed_reply_id: null, reply: 'Hei', error: null, can_abandon: false, recipe_url: null }, extra);
+  const t = await ctx.newPage();
+  await t.addInitScript(() => { window.NOR_POLL_MS = 150; });
+  let tgets = 0, tposts = 0;
+  await t.route('**/nor/providers/', (rt) => json(rt, 200, { shef: true }));
+  await t.route(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/)?$/, (rt) => {
+    if (rt.request().method() === 'POST') { tposts++; return json(rt, 201, snap({})); }
+    tgets++;
+    if (tgets <= 2) return rt.abort('connectionreset');
+    return json(rt, 200, snap({}));
+  });
+  await t.goto('/nor/#draft=' + did);
+  await t.waitForFunction(() => /Mistet forbindelsen/.test(document.getElementById('status').innerText));
+  assert.equal(await t.locator('#send').isDisabled(), true, 'Send blocked while the draft is not loaded');
+  assert.equal(await t.locator('#save').isDisabled(), true);
+  assert.match(t.url(), new RegExp('#draft=' + did), 'draft stays selected in the URL');
+  await t.waitForFunction(() => document.getElementById('history') && !document.getElementById('preview').hidden);
+  await t.waitForFunction(() => !document.getElementById('send').disabled);
+  assert.ok(tgets >= 3, 'GET retried');
+  assert.equal(tposts, 0, 'nothing was sent meanwhile');
+  assert.match(await t.locator('#p-revision').innerText(), /versjon 3/);
+  step('Shef: failed first GET after reload keeps the draft and blocks sending until it loads');
+
+  // Saved recipe deleted: saved id, null URL, saved_recipe_missing. No link; draft closed.
+  await t.unroute(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/)?$/);
+  await t.route(/\/nor\/drafts\/(?:[0-9a-f-]{36}\/)?$/, (rt) => json(rt, 200, snap({ saved_recipe_id: 999999, recipe_url: null, error: 'saved_recipe_missing', operation: 'save', reviewed_reply_id: uuid() })));
+  await t.reload();
+  await t.waitForFunction(() => /slettet/.test(document.getElementById('status').innerText));
+  assert.equal(await t.locator('#open-recipe').count(), 0, 'no synthesized link');
+  assert.equal(await t.locator('#status.ok').count(), 0, 'not shown as success');
+  assert.equal(await t.locator('#send').isDisabled(), true, 'draft stays closed');
+  assert.equal(await t.locator('#save').isDisabled(), true);
+  await t.close();
+  step('Shef: deleted saved recipe shows the error, no link, draft closed');
+
   assert.deepEqual(errors, [], 'no page errors');
   console.log('K2 chat E2E OK');
 } catch (e) {

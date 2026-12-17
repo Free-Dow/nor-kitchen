@@ -98,7 +98,7 @@
   var timer = null, gen = 0, failures = 0;
   function fresh() {
     return { id: null, revision: null, preview: null, questions: [], savedId: null, busy: false, pendingMessage: null,
-             provider: null, pending: false, requestId: null, chatReplyId: null, saveBlocked: false, recipeUrl: null,
+             provider: null, pending: false, requestId: null, chatReplyId: null, saveBlocked: false, recipeUrl: null, loading: false,
              seen: {}, op: null, error: null };
   }
   var state = fresh();
@@ -222,10 +222,10 @@
 
   function refreshButtons() {
     var held = state.busy || state.pending;
-    $('send').disabled = held || (isShef() && !!state.recipeUrl);
+    $('send').disabled = held || state.loading || (isShef() && state.savedId !== null);
     $('new-draft').disabled = state.busy;   // New must not race a request in flight; polling is cancelled by it
-    $('save').disabled = held || !canSave();
-    $('archive').disabled = held || !canSave();
+    $('save').disabled = held || state.loading || !canSave();
+    $('archive').disabled = held || state.loading || !canSave();
     $('archive').hidden = !isShef() || state.savedId !== null;
     $('send').textContent = held ? 'Venter …' : 'Send';
     $('provider').disabled = !!state.id && isShef();
@@ -281,12 +281,18 @@
 
   function showSaved() {
     var box = $('status');
+    var verified = /^\/recipe\/\d+$/.test(state.recipeUrl || '');
+    if (isShef() && !verified) {
+      // Never synthesize a link for Shef: without the verified server URL the recipe is treated as gone.
+      status('error', MESSAGES.saved_recipe_missing, []);
+      return;
+    }
     box.className = 'status ok';
     box.textContent = '';
     box.appendChild(el('span', 'Oppskriften er lagret. '));
     var a = el('a', 'Åpne oppskriften');
     // Shef returns the verified same-origin path; only a plain /recipe/<id> path is ever linked.
-    a.href = isShef() && /^\/recipe\/\d+$/.test(state.recipeUrl || '') ? state.recipeUrl : '/recipe/' + encodeURIComponent(state.savedId);
+    a.href = isShef() ? state.recipeUrl : '/recipe/' + encodeURIComponent(state.savedId);
     a.id = 'open-recipe';
     box.appendChild(a);
     box.hidden = false;
@@ -362,7 +368,7 @@
       if (UNCERTAIN[body.error]) status('info', MESSAGES[body.error], []);
       else status('info', body.operation === 'save' ? 'Shef lagrer oppskriften …' : 'Shef jobber med svaret …', []);
       schedulePoll(UNCERTAIN[body.error] ? Math.max(POLL_MS, 5000) : POLL_MS);
-    } else if (state.recipeUrl && state.savedId !== null) {
+    } else if (state.savedId !== null) {
       showSaved();
     } else if (body.error) {
       status('error', MESSAGES[body.error] || 'Shef meldte en feil. Utkastet er beholdt.', []);
@@ -567,7 +573,38 @@
 
   loadProviders();
   var m = location.hash.match(/^#draft=([0-9a-f-]{36})$/);
-  if (m) { setBusy(true); load(m[1]).then(function () { setBusy(false); }); }
+  if (m) loadInitial(m[1]);
+
+  // After a reload the draft in the URL stays selected and sending is blocked until its first GET
+  // succeeds; transient failures retry with backoff so a new conversation can never replace it.
+  function loadInitial(id) {
+    var g = gen, tries = 0;
+    state.id = id; state.loading = true; refreshButtons();
+    function attempt() {
+      call('GET', '/nor/drafts/' + id + '/').then(function (res) {
+        if (g !== gen) return;
+        if (res.status === 200 && res.body) {
+          state.loading = false;
+          if (res.body.provider === 'shef') { $('provider').value = 'shef'; applyShef(res.body); } else apply(res.body);
+          refreshButtons();
+        } else if (res.status === 404 && res.body) {
+          state.loading = false; state.id = null;
+          history.replaceState(null, '', location.pathname);
+          failure(res, 'Kunne ikke laste utkastet.'); render();
+        } else if (res.status === 401 || res.status === 403) {
+          failure(res, 'Kunne ikke laste utkastet.');   // stay blocked; the draft is kept for after login
+        } else { retry(); }
+      }, retry);
+    }
+    function retry() {
+      if (g !== gen) return;
+      tries++;
+      status('info', 'Mistet forbindelsen. Utkastet er beholdt; jeg prøver å laste det på nytt.', []);
+      clearTimeout(timer);
+      timer = setTimeout(attempt, Math.min(15000, POLL_MS * Math.pow(2, Math.min(tries, 4))));
+    }
+    attempt();
+  }
 })();
 </script>
 </body>
