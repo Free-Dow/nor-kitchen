@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Run on kitchen as agent with a bundle built from the pinned NOR checkout.
+set -euo pipefail
+umask 077
+
+if [[ $# != 2 || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Usage: k2-stage BUNDLE.tar.gz GIT_COMMIT" >&2
+    exit 2
+fi
+
+base=/home/agent/nor-k1
+instance="$base/live"
+app="$instance/rootfs/opt/recipes"
+plugin=recipes/plugins/nor_kitchen
+frontend=cookbook/static/vue3
+service=nor-k1.service
+scratch=$(mktemp -d "$base/k2.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+tar -xzf "$1" -C "$scratch"
+test -f "$scratch/$plugin/apps.py"
+test -f "$scratch/$frontend/manifest.json"
+
+# Keep the previous release in the same filesystem for directory swaps.
+exec 9>"$base/.k2-stage.lock"
+flock -n 9
+mkdir -p "$base/backups"
+backup=$(mktemp -d "$base/backups/k2-$2.XXXXXXXX")
+cp -a "$app/$frontend" "$backup/vue3"
+if [[ -d "$app/$plugin" ]]; then
+    cp -a "$app/$plugin" "$backup/nor_kitchen"
+fi
+
+rollback() {
+    local status=$?
+    trap - EXIT
+    if (( status != 0 )); then
+        echo "Deployment failed, restoring application files from $backup" >&2
+        sudo systemctl stop "$service"
+        rm -rf -- "$app/$plugin" "$app/$frontend"
+        cp -a "$backup/vue3" "$app/$frontend"
+        if [[ -d "$backup/nor_kitchen" ]]; then
+            cp -a "$backup/nor_kitchen" "$app/$plugin"
+        fi
+        sudo systemctl start "$service"
+    fi
+    rm -rf -- "$scratch"
+}
+sudo systemctl stop "$service"
+trap rollback EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+"$base/bin/k1-db" "$instance" dump > "$backup/database.dump"
+mkdir -p "$app/recipes/plugins"
+rm -rf -- "$app/$plugin" "$app/$frontend"
+mv "$scratch/$plugin" "$app/$plugin"
+mv "$scratch/$frontend" "$app/$frontend"
+"$base/bin/k1-start" "$instance" 19429 migrate --noinput
+"$base/bin/k1-start" "$instance" 19429 shell --no-imports -c \
+    'from django.apps import apps; from django.urls import resolve; assert apps.is_installed("recipes.plugins.nor_kitchen"); assert resolve("/nor/").func.__module__.startswith("recipes.plugins.nor_kitchen")'
+sudo systemctl start "$service"
+
+for ((attempt = 0; attempt < 60; attempt++)); do
+    if [[ $(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' \
+        http://127.0.0.1:19429/accounts/login/ 2>/dev/null) == 200 ]]; then
+        echo "K2 $2 started. Previous release and database dump: $backup"
+        exit 0
+    fi
+    sleep 1
+done
+echo "Tandoor login did not become ready" >&2
+exit 1
